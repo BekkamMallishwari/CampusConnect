@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import type { Request } from 'express';
-import { cloudinary, configureCloudinary } from '../config/cloudinary';
+import { cloudinary, configureCloudinary, extractCloudinaryPublicId } from '../config/cloudinary';
 
 const isCloudinaryConfigured = () => configureCloudinary();
 
@@ -112,18 +112,11 @@ export const deleteStoredLostFoundImage = async (identifierOrUrl: string): Promi
 
   if (!isCloudinaryConfigured()) return;
 
-  let publicId = identifierOrUrl;
-  if (identifierOrUrl.includes('cloudinary.com')) {
-    const segments = identifierOrUrl.split('/');
-    const fileName = segments[segments.length - 1].split('.')[0];
-    const folder = segments[segments.length - 2];
-    publicId = `${folder}/${fileName}`;
-  }
-
+  const publicId = extractCloudinaryPublicId(identifierOrUrl);
   try {
     await cloudinary.uploader.destroy(publicId);
-  } catch {
-    // Ignore delete failures so report removal still succeeds.
+    console.log(`[LostFoundImage] Deleted Cloudinary image: ${publicId}`);
+  } catch (err) {
+    console.warn(`[LostFoundImage] Failed to delete Cloudinary image: ${publicId}`, err);
   }
 };
-

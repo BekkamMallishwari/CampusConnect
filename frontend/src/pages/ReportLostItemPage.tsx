@@ -3,7 +3,7 @@ import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'react-hot-toast';
-import { ArrowLeft, Save, Sparkles, Wand2, MapPin, Tag, Phone, FileText } from 'lucide-react';
+import { ArrowLeft, Save, Wand2, MapPin, Tag, Phone, FileText, Loader2 } from 'lucide-react';
 import { lostItemsApi, aiApi } from '../lib/api';
 import PageTransition from '../components/PageTransition';
 import ImageUploader from '../components/ImageUploader';
@@ -25,6 +25,11 @@ type FormData = {
   rewardAmount: number;
 };
 
+type ExistingImage = {
+  url: string;
+  publicId: string;
+};
+
 const labelCls = 'block text-xs font-bold uppercase tracking-wider mb-2 text-slate-700 dark:text-slate-200';
 
 export default function ReportLostItemPage() {
@@ -34,9 +39,14 @@ export default function ReportLostItemPage() {
   const queryClient = useQueryClient();
 
   const [enhancing, setEnhancing] = useState(false);
-  const [existingImagePublicIds, setExistingImagePublicIds] = useState<string[]>([]);
-  const [displayedImages, setDisplayedImages] = useState<string[]>([]);
+  const [existingImages, setExistingImages] = useState<ExistingImage[]>([]);
+  const [newImagePreviews, setNewImagePreviews] = useState<string[]>([]);
   const [newImageFiles, setNewImageFiles] = useState<File[]>([]);
+
+  const displayedImages = [
+    ...existingImages.map((img) => img.url),
+    ...newImagePreviews,
+  ];
 
   const {
     register,
@@ -93,8 +103,13 @@ export default function ReportLostItemPage() {
 
         const loadedUrls = item.images?.length ? item.images : item.imageUrl ? [item.imageUrl] : [];
         const loadedPublicIds = item.imagePublicIds?.length ? item.imagePublicIds : item.imagePublicId ? [item.imagePublicId] : [];
-        setExistingImagePublicIds(loadedPublicIds);
-        setDisplayedImages(loadedUrls);
+        
+        const mapped: ExistingImage[] = loadedUrls.map((url, idx) => ({
+          url,
+          publicId: loadedPublicIds[idx] || '',
+        }));
+
+        setExistingImages(mapped);
       } catch {
         toast.error('Failed to load lost item details.');
       }
@@ -129,6 +144,22 @@ export default function ReportLostItemPage() {
     }
   };
 
+  const handleRemoveImage = (index: number) => {
+    if (index < existingImages.length) {
+      setExistingImages((prev) => prev.filter((_, i) => i !== index));
+    } else {
+      const newIdx = index - existingImages.length;
+      setNewImagePreviews((prev) => prev.filter((_, i) => i !== newIdx));
+      setNewImageFiles((prev) => prev.filter((_, i) => i !== newIdx));
+    }
+  };
+
+  const handleImagesChange = (urls: string[]) => {
+    // urls represents total updated URLs from ImageUploader
+    const newOnly = urls.slice(existingImages.length);
+    setNewImagePreviews(newOnly);
+  };
+
   const submitMutation = useMutation({
     mutationFn: async (data: FormData) => {
       const formData = new FormData();
@@ -142,11 +173,15 @@ export default function ReportLostItemPage() {
         }
       });
 
-      const remoteUrls = displayedImages.filter((img) => img.startsWith('http://') || img.startsWith('https://'));
-      if (remoteUrls.length > 0) {
-        formData.append('existingImageUrls', JSON.stringify(remoteUrls));
-        formData.append('existingImagePublicIds', JSON.stringify(existingImagePublicIds.slice(0, remoteUrls.length)));
-      }
+      // Filter out base64 previews so only remote/stored URLs are in existingImageUrls
+      const remoteUrls = displayedImages.filter((img) => !img.startsWith('data:') && !img.startsWith('blob:'));
+      const remotePublicIds = remoteUrls.map((url) => {
+        const found = existingImages.find((e) => e.url === url);
+        return found ? found.publicId : '';
+      });
+
+      formData.append('existingImageUrls', JSON.stringify(remoteUrls));
+      formData.append('existingImagePublicIds', JSON.stringify(remotePublicIds));
 
       newImageFiles.forEach((file) => formData.append('images', file));
 
@@ -189,28 +224,17 @@ export default function ReportLostItemPage() {
                 style={{ width: `${qualityScore}%` }}
               />
             </div>
-            <span className="text-xs font-black" style={{ color: 'var(--dash-text-primary)' }}>{qualityScore}%</span>
+            <span className="text-xs font-extrabold" style={{ color: 'var(--dash-text-primary)' }}>{qualityScore}%</span>
           </div>
         </div>
 
-        {/* Hero Glass Banner */}
-        <div className="glass-hero-banner p-6 sm:p-8">
-          <div className="flex items-center gap-4 relative z-10">
-            <div
-              className="flex h-12 w-12 items-center justify-center rounded-2xl text-white shadow-md"
-              style={{ background: 'linear-gradient(135deg, #f43f5e, #e11d48)' }}
-            >
-              <Sparkles size={24} />
-            </div>
-            <div>
-              <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight" style={{ color: 'var(--dash-text-primary)' }}>
-                {isEdit ? 'Edit Lost Item Report' : 'Report a Lost Item'}
-              </h1>
-              <p className="mt-1 text-xs sm:text-sm font-medium" style={{ color: 'var(--dash-text-secondary)' }}>
-                Provide accurate details to enable automatic AI matching with reported found items.
-              </p>
-            </div>
-          </div>
+        <div className="space-y-1">
+          <h1 className="text-2xl font-black tracking-tight" style={{ color: 'var(--dash-text-primary)' }}>
+            {isEdit ? 'Edit Lost Item Report' : 'Report a Lost Item'}
+          </h1>
+          <p className="text-xs" style={{ color: 'var(--dash-text-secondary)' }}>
+            Provide accurate item details and photos to help CampusConnect and finders locate your belongings.
+          </p>
         </div>
 
         {/* Form Container */}
@@ -223,7 +247,7 @@ export default function ReportLostItemPage() {
             <div className="flex items-center gap-2 border-b pb-3" style={{ borderColor: 'var(--glass-border)' }}>
               <Tag size={16} className="text-rose-500" />
               <h2 className="text-xs font-black uppercase tracking-wider" style={{ color: 'var(--dash-text-primary)' }}>
-                1. Basic Item Information
+                1. Item Details
               </h2>
             </div>
 
@@ -251,7 +275,7 @@ export default function ReportLostItemPage() {
                   placeholder={
                     watchAll.category === 'Other'
                       ? 'Enter the item name, e.g. Umbrella, ID Holder, Watch'
-                      : 'e.g., Apple iPhone 14 Pro Max in Space Black'
+                      : 'e.g., Midnight Blue iPhone 15 Pro, Black Leather Wallet'
                   }
                   {...register('itemName', {
                     required: watchAll.category === 'Other' ? 'Please enter the item name.' : 'Item title is required',
@@ -370,8 +394,9 @@ export default function ReportLostItemPage() {
 
             <ImageUploader
               images={displayedImages}
-              onChange={(urls) => setDisplayedImages(urls)}
+              onChange={handleImagesChange}
               onFilesChange={(files) => setNewImageFiles(files)}
+              onRemove={handleRemoveImage}
             />
           </div>
 
@@ -428,10 +453,10 @@ export default function ReportLostItemPage() {
             <button
               type="submit"
               disabled={submitMutation.isPending}
-              className="dash-btn-primary py-3 px-8 text-sm font-bold shadow-lg"
+              className="dash-btn-primary py-3 px-8 text-sm font-bold shadow-lg inline-flex items-center gap-2 disabled:opacity-60"
               style={{ background: 'linear-gradient(135deg, #f43f5e, #e11d48)' }}
             >
-              <Save size={16} />
+              {submitMutation.isPending ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
               <span>{submitMutation.isPending ? 'Submitting...' : isEdit ? 'Update Report' : 'Publish Lost Report'}</span>
             </button>
           </div>

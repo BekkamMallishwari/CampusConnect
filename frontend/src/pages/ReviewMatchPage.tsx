@@ -20,7 +20,7 @@ import { matchesApi, type MatchType } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
-import { AvatarBadge, PortalBadge } from '../components/portal';
+import { AvatarBadge, PortalBadge, resolveImageUrl, getPrimaryImage } from '../components/portal';
 import RewardPayment from '../components/RewardPayment';
 import { RewardNegotiation } from '../components/RewardNegotiation';
 
@@ -182,7 +182,7 @@ function ItemCard({
       {/* Item Image */}
       {imageUrl ? (
         <img
-          src={imageUrl}
+          src={resolveImageUrl(imageUrl)}
           alt={itemName}
           className="h-48 w-full object-cover border-b"
           style={{ borderColor: 'var(--glass-border)' }}
@@ -623,7 +623,7 @@ export default function ReviewMatchPage() {
         <div className="grid gap-6 md:grid-cols-2">
           <ItemCard
             type="lost"
-            imageUrl={match.lostItemId.imageUrl || match.lostItemId.images?.[0]}
+            imageUrl={getPrimaryImage(match.lostItemId) || match.lostItemId.imageUrl || match.lostItemId.images?.[0]}
             itemName={match.lostItemId.itemName}
             description={match.lostItemId.description}
             category={match.lostItemId.category}
@@ -634,7 +634,7 @@ export default function ReviewMatchPage() {
           />
           <ItemCard
             type="found"
-            imageUrl={match.foundItemId.imageUrl || match.foundItemId.images?.[0]}
+            imageUrl={getPrimaryImage(match.foundItemId) || match.foundItemId.imageUrl || match.foundItemId.images?.[0]}
             itemName={match.foundItemId.itemName}
             description={match.foundItemId.description}
             category={match.foundItemId.category}

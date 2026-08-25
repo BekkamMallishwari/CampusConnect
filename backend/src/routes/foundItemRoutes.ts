@@ -11,6 +11,7 @@ import { requireAuth, AuthRequest } from '../middleware/authMiddleware';
 import { upload } from '../services/cloudinaryService';
 import { deleteStoredLostFoundImage, storeLostFoundImages } from '../services/lostFoundImageService';
 import { triggerMatchingForFoundItem } from '../services/matchingService';
+import { sendFoundItemReportEmail, sendOwnerNewItemReportEmail } from '../services/emailService';
 import UserModel from '../models/User';
 import { POINTS, awardPoints } from '../services/rewardService';
 import { emitToUser } from '../services/socketHub';
@@ -18,49 +19,65 @@ import { emitToUser } from '../services/socketHub';
 const router = Router();
 const uploadFoundItemImages = upload.array('images', 5);
 
-const CATEGORIES = ['Electronics', 'Wallets', 'Keys', 'IDs/Documents', 'Clothing', 'Books', 'Accessories', 'Other'];
+const CATEGORIES = ['Electronics', 'Wallets', 'Keys', 'IDs/Documents', 'Clothing', 'Books', 'Accessories', 'Other'] as const;
+const CONDITIONS = ['Excellent', 'Good', 'Fair', 'Poor'] as const;
 
-const createFoundItemSchema = z
-  .object({
-    itemName: z.string().trim().min(1, 'Please enter the item name'),
-    category: z.enum(['Electronics', 'Wallets', 'Keys', 'IDs/Documents', 'Clothing', 'Books', 'Accessories', 'Other']),
-    foundDate: z.string(),
-    foundTime: z.string().optional(),
-    foundLocation: z.string().trim().min(2, 'Location is required'),
-    description: z.string().trim().min(5, 'Description must be at least 5 characters'),
-    condition: z.enum(['Excellent', 'Good', 'Fair', 'Poor']),
-    rewardExpected: z.preprocess((v) => v === 'true' || v === true, z.boolean()).optional(),
-    rewardAmount: z.preprocess((v) => {
-      if (v === '' || v === undefined || v === null || Number.isNaN(Number(v))) return 0;
-      return Number(v);
-    }, z.number().min(0).default(0)).optional(),
-    existingImageUrls: z.string().optional(),
-    existingImagePublicIds: z.string().optional(),
-  })
-  .refine((data) => {
-    if (data.category === 'Other') {
-      return typeof data.itemName === 'string' && data.itemName.trim().length >= 1;
-    }
-    return true;
-  }, {
-    message: 'Please enter the item name.',
-    path: ['itemName'],
-  });
+export const foundItemBaseSchema = z.object({
+  itemName: z.string().trim().min(1, 'Please enter the item name'),
+  category: z.enum(CATEGORIES),
+  foundDate: z.string(),
+  foundTime: z.string().optional(),
+  foundLocation: z.string().trim().min(2, 'Location is required'),
+  description: z.string().trim().min(5, 'Description must be at least 5 characters'),
+  condition: z.enum(CONDITIONS),
+  rewardExpected: z.preprocess((v) => v === 'true' || v === true, z.boolean()).optional(),
+  rewardAmount: z.preprocess((v) => {
+    if (v === '' || v === undefined || v === null || Number.isNaN(Number(v))) return 0;
+    return Number(v);
+  }, z.number().min(0).default(0)).optional(),
+  existingImageUrls: z.union([z.string(), z.array(z.string())]).optional(),
+  existingImagePublicIds: z.union([z.string(), z.array(z.string())]).optional(),
+});
 
-const parseStringArray = (value?: string): string[] => {
+export const createFoundItemSchema = foundItemBaseSchema.refine((data) => {
+  if (data.category === 'Other') {
+    return typeof data.itemName === 'string' && data.itemName.trim().length >= 1;
+  }
+  return true;
+}, {
+  message: 'Please enter the item name.',
+  path: ['itemName'],
+});
+
+export const updateFoundItemSchema = foundItemBaseSchema.partial().refine((data) => {
+  if (data.category === 'Other' && data.itemName !== undefined) {
+    return typeof data.itemName === 'string' && data.itemName.trim().length >= 1;
+  }
+  return true;
+}, {
+  message: 'Please enter the item name.',
+  path: ['itemName'],
+});
+
+const parseStringArray = (value?: string | string[]): string[] => {
   if (!value) return [];
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0);
+  }
   try {
     const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+      : typeof value === 'string' && value.trim().length > 0 ? [value.trim()] : [];
   } catch {
-    return [];
+    return typeof value === 'string' && value.trim().length > 0 ? [value.trim()] : [];
   }
 };
 
 // GET /api/found-items
 router.get('/', async (req, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const { search, category, status, sort } = req.query;
+    const { search, category, condition, status, sort } = req.query;
     const query: Record<string, unknown> = { isActive: true };
 
     if (search && typeof search === 'string' && search.trim().length > 0) {
@@ -69,13 +86,14 @@ router.get('/', async (req, res: Response, next: NextFunction): Promise<void> =>
         { itemName: searchRegex },
         { description: searchRegex },
         { category: searchRegex },
-        { condition: searchRegex },
         { foundLocation: searchRegex },
       ];
     }
 
-    if (category && category !== 'All' && CATEGORIES.includes(category as string)) query.category = category;
+    if (category && category !== 'All' && CATEGORIES.includes(category as any)) query.category = category;
+    if (condition && condition !== 'All' && CONDITIONS.includes(condition as any)) query.condition = condition;
     if (status && ['Waiting', 'Matched', 'Returned'].includes(status as string)) query.status = status;
+
     const sortObj: Record<string, SortOrder> = sort === 'oldest' ? { createdAt: 1 } : { createdAt: -1 };
     const items = await FoundItemModel.find(query).sort(sortObj).populate('postedBy', 'name email avatar phone');
     res.json({ items });
@@ -144,6 +162,76 @@ router.post(
         console.error('[Matching] Error during auto-match:', err),
       );
 
+      // Send confirmation email to finder and alert to owner asynchronously (non-blocking)
+      UserModel.findById(req.user?.userId)
+        .then(async (user) => {
+          if (user) {
+            const formattedDate = new Date(foundItem.foundDate).toLocaleDateString('en-IN', {
+              year: 'numeric',
+              month: 'long',
+              day: 'numeric',
+            });
+            const primaryImageUrl = foundItem.images?.[0] || foundItem.imageUrl || undefined;
+
+            // 1. Finder confirmation email
+            sendFoundItemReportEmail({
+              userName: user.name,
+              userEmail: user.email,
+              itemName: foundItem.itemName,
+              category: foundItem.category,
+              description: foundItem.description,
+              foundLocation: foundItem.foundLocation,
+              foundDate: formattedDate,
+              imageUrl: primaryImageUrl,
+              itemId: (foundItem._id as { toString(): string }).toString(),
+            }).catch((e) => console.error('[Email] Found item report email error:', e));
+
+            // 2. Project Owner notification email
+            sendOwnerNewItemReportEmail({
+              itemType: 'Found',
+              itemName: foundItem.itemName,
+              category: foundItem.category,
+              description: foundItem.description,
+              location: foundItem.foundLocation,
+              date: formattedDate,
+              reporterName: user.name,
+              reporterEmail: user.email,
+              itemId: (foundItem._id as { toString(): string }).toString(),
+              imageUrl: primaryImageUrl,
+            }).catch((e) => console.error('[Email] Owner found item notification email error:', e));
+
+            // 3. Project Owner in-app notification & Socket.IO broadcast
+            try {
+              const ownerEmail = process.env.OWNER_NOTIFICATION_EMAIL?.trim().toLowerCase() || 'chinnivarma23@gmail.com';
+              const ownerUser = await UserModel.findOne({
+                $or: [{ email: ownerEmail }, { role: 'admin' }],
+              });
+
+              if (ownerUser && ownerUser._id.toString() !== user._id.toString()) {
+                const notif = await NotificationModel.create({
+                  userId: ownerUser._id,
+                  type: 'Item',
+                  title: 'New Found Item Reported',
+                  message: `${user.name} (${user.email}) reported a found item: "${foundItem.itemName}" at ${foundItem.foundLocation}.`,
+                  relatedId: foundItem._id as any,
+                  relatedModel: 'FoundItem',
+                });
+                emitToUser(ownerUser._id.toString(), 'notification:new', {
+                  _id: notif._id,
+                  title: notif.title,
+                  message: notif.message,
+                  type: notif.type,
+                  createdAt: notif.createdAt,
+                  isRead: false,
+                });
+              }
+            } catch (notifErr) {
+              console.error('[Notification] Owner in-app notification error:', notifErr);
+            }
+          }
+        })
+        .catch((e) => console.error('[Email] Failed to fetch user for found item email:', e));
+
       res.status(201).json({ message: 'Found item reported successfully', item: populatedItem });
     } catch (error) {
       next(error);
@@ -167,8 +255,7 @@ router.put(
         res.status(403).json({ message: 'You can only edit your own reports' });
         return;
       }
-      const updateSchema = createFoundItemSchema.partial();
-      const parsed = updateSchema.safeParse(req.body);
+      const parsed = updateFoundItemSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid data' });
         return;
@@ -258,11 +345,11 @@ router.post('/:id/mark-returned', requireAuth, async (req: AuthRequest, res: Res
       return;
     }
     if (item.postedBy.toString() !== req.user?.userId) {
-      res.status(403).json({ message: 'Only the owner can mark this item as returned' });
+      res.status(403).json({ message: 'Only the reporter can mark this item as returned' });
       return;
     }
     if (item.status === 'Returned') {
-      res.json({ message: 'This item has already been returned.', item });
+      res.json({ message: 'This item has already been marked as returned.', item });
       return;
     }
 
@@ -283,14 +370,14 @@ router.post('/:id/mark-returned', requireAuth, async (req: AuthRequest, res: Res
         await NotificationModel.create({
           userId: chat.requesterId,
           type: 'Item',
-          title: 'Item returned',
-          message: `The item "${item.itemName}" has been marked as returned.`,
+          title: 'Found item resolved',
+          message: `The item "${item.itemName}" has been marked as returned/resolved.`,
           relatedId: item._id as any,
           relatedModel: 'FoundItem',
         });
         emitToUser(chat.requesterId.toString(), 'notification:new', {
-          title: 'Item returned',
-          message: `The item "${item.itemName}" has been marked as returned.`,
+          title: 'Found item resolved',
+          message: `The item "${item.itemName}" has been marked as returned/resolved.`,
           type: 'Item',
           createdAt: new Date().toISOString(),
           isRead: false,

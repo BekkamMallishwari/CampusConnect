@@ -8,53 +8,67 @@ import NotificationModel from '../models/Notification';
 import { requireAuth, AuthRequest } from '../middleware/authMiddleware';
 import { upload } from '../services/cloudinaryService';
 import { deleteStoredLostFoundImage, storeLostFoundImages } from '../services/lostFoundImageService';
-import { sendLostItemReportEmail } from '../services/emailService';
+import { sendLostItemReportEmail, sendOwnerNewItemReportEmail } from '../services/emailService';
 import { POINTS, awardPoints } from '../services/rewardService';
 import { emitToUser } from '../services/socketHub';
-
 import { triggerMatchingForLostItem } from '../services/matchingService';
 
 const router = Router();
 const uploadLostItemImages = upload.array('images', 5);
 
-const CATEGORIES = ['Electronics', 'Wallets', 'Keys', 'IDs/Documents', 'Clothing', 'Books', 'Accessories', 'Other'];
+const CATEGORIES = ['Electronics', 'Wallets', 'Keys', 'IDs/Documents', 'Clothing', 'Books', 'Accessories', 'Other'] as const;
 
-const createLostItemSchema = z
-  .object({
-    itemName: z.string().trim().min(1, 'Please enter the item name'),
-    category: z.enum(['Electronics', 'Wallets', 'Keys', 'IDs/Documents', 'Clothing', 'Books', 'Accessories', 'Other']),
-    description: z.string().trim().min(5, 'Description must be at least 5 characters'),
-    lostDate: z.string(),
-    lostTime: z.string().optional(),
-    lostLocation: z.string().trim().min(2, 'Location is required'),
-    color: z.string().optional(),
-    brand: z.string().optional(),
-    additionalNotes: z.string().optional(),
-    contactNumber: z.string().trim().min(7, 'Contact number is required'),
-    rewardAmount: z.preprocess((v) => {
-      if (v === '' || v === undefined || v === null || Number.isNaN(Number(v))) return 0;
-      return Number(v);
-    }, z.number().min(0).default(0)).optional(),
-    existingImageUrls: z.string().optional(),
-    existingImagePublicIds: z.string().optional(),
-  })
-  .refine((data) => {
-    if (data.category === 'Other') {
-      return typeof data.itemName === 'string' && data.itemName.trim().length >= 1;
-    }
-    return true;
-  }, {
-    message: 'Please enter the item name.',
-    path: ['itemName'],
-  });
+export const lostItemBaseSchema = z.object({
+  itemName: z.string().trim().min(1, 'Please enter the item name'),
+  category: z.enum(CATEGORIES),
+  description: z.string().trim().min(5, 'Description must be at least 5 characters'),
+  lostDate: z.string(),
+  lostTime: z.string().optional(),
+  lostLocation: z.string().trim().min(2, 'Location is required'),
+  color: z.string().optional(),
+  brand: z.string().optional(),
+  additionalNotes: z.string().optional(),
+  contactNumber: z.string().trim().min(7, 'Contact number is required'),
+  rewardAmount: z.preprocess((v) => {
+    if (v === '' || v === undefined || v === null || Number.isNaN(Number(v))) return 0;
+    return Number(v);
+  }, z.number().min(0).default(0)).optional(),
+  existingImageUrls: z.union([z.string(), z.array(z.string())]).optional(),
+  existingImagePublicIds: z.union([z.string(), z.array(z.string())]).optional(),
+});
 
-const parseStringArray = (value?: string): string[] => {
+export const createLostItemSchema = lostItemBaseSchema.refine((data) => {
+  if (data.category === 'Other') {
+    return typeof data.itemName === 'string' && data.itemName.trim().length >= 1;
+  }
+  return true;
+}, {
+  message: 'Please enter the item name.',
+  path: ['itemName'],
+});
+
+export const updateLostItemSchema = lostItemBaseSchema.partial().refine((data) => {
+  if (data.category === 'Other' && data.itemName !== undefined) {
+    return typeof data.itemName === 'string' && data.itemName.trim().length >= 1;
+  }
+  return true;
+}, {
+  message: 'Please enter the item name.',
+  path: ['itemName'],
+});
+
+const parseStringArray = (value?: string | string[]): string[] => {
   if (!value) return [];
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0);
+  }
   try {
     const parsed = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+      : typeof value === 'string' && value.trim().length > 0 ? [value.trim()] : [];
   } catch {
-    return [];
+    return typeof value === 'string' && value.trim().length > 0 ? [value.trim()] : [];
   }
 };
 
@@ -76,7 +90,7 @@ router.get('/', async (req, res: Response, next: NextFunction): Promise<void> =>
       ];
     }
 
-    if (category && category !== 'All' && CATEGORIES.includes(category as string)) query.category = category;
+    if (category && category !== 'All' && CATEGORIES.includes(category as any)) query.category = category;
     if (status && ['Pending', 'Matched', 'Returned'].includes(status as string)) query.status = status;
     const sortObj: Record<string, SortOrder> = sort === 'oldest' ? { createdAt: 1 } : { createdAt: -1 };
     const items = await LostItemModel.find(query).sort(sortObj).populate('postedBy', 'name email avatar phone');
@@ -146,10 +160,18 @@ router.post(
         console.error('[Matching] Error during auto-match for lost item:', err),
       );
 
-      // Send confirmation email asynchronously (non-blocking)
+      // Send confirmation email to reporter and alert to owner asynchronously (non-blocking)
       UserModel.findById(req.user?.userId)
-        .then((user) => {
+        .then(async (user) => {
           if (user) {
+            const formattedDate = new Date(item.lostDate).toLocaleDateString('en-IN', {
+              year: 'numeric',
+              month: 'long',
+              day: 'numeric',
+            });
+            const primaryImageUrl = item.images?.[0] || item.imageUrl || undefined;
+
+            // 1. Reporter confirmation email
             sendLostItemReportEmail({
               userName: user.name,
               userEmail: user.email,
@@ -157,14 +179,53 @@ router.post(
               category: item.category,
               description: item.description,
               lostLocation: item.lostLocation,
-              lostDate: new Date(item.lostDate).toLocaleDateString('en-IN', {
-                year: 'numeric',
-                month: 'long',
-                day: 'numeric',
-              }),
-              imageUrl: item.images?.[0],
+              lostDate: formattedDate,
+              imageUrl: primaryImageUrl,
               itemId: (item._id as { toString(): string }).toString(),
             }).catch((e) => console.error('[Email] Lost item report email error:', e));
+
+            // 2. Project Owner notification email
+            sendOwnerNewItemReportEmail({
+              itemType: 'Lost',
+              itemName: item.itemName,
+              category: item.category,
+              description: item.description,
+              location: item.lostLocation,
+              date: formattedDate,
+              reporterName: user.name,
+              reporterEmail: user.email,
+              itemId: (item._id as { toString(): string }).toString(),
+              imageUrl: primaryImageUrl,
+            }).catch((e) => console.error('[Email] Owner lost item notification email error:', e));
+
+            // 3. Project Owner in-app notification & Socket.IO broadcast
+            try {
+              const ownerEmail = process.env.OWNER_NOTIFICATION_EMAIL?.trim().toLowerCase() || 'chinnivarma23@gmail.com';
+              const ownerUser = await UserModel.findOne({
+                $or: [{ email: ownerEmail }, { role: 'admin' }],
+              });
+
+              if (ownerUser && ownerUser._id.toString() !== user._id.toString()) {
+                const notif = await NotificationModel.create({
+                  userId: ownerUser._id,
+                  type: 'Item',
+                  title: 'New Lost Item Reported',
+                  message: `${user.name} (${user.email}) reported lost item: "${item.itemName}" at ${item.lostLocation}.`,
+                  relatedId: item._id as any,
+                  relatedModel: 'LostItem',
+                });
+                emitToUser(ownerUser._id.toString(), 'notification:new', {
+                  _id: notif._id,
+                  title: notif.title,
+                  message: notif.message,
+                  type: notif.type,
+                  createdAt: notif.createdAt,
+                  isRead: false,
+                });
+              }
+            } catch (notifErr) {
+              console.error('[Notification] Owner in-app notification error:', notifErr);
+            }
           }
         })
         .catch((e) => console.error('[Email] Failed to fetch user for lost item email:', e));
@@ -192,8 +253,7 @@ router.put(
         res.status(403).json({ message: 'You can only edit your own reports' });
         return;
       }
-      const updateSchema = createLostItemSchema.partial();
-      const parsed = updateSchema.safeParse(req.body);
+      const parsed = updateLostItemSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ message: parsed.error.issues[0]?.message || 'Invalid data' });
         return;

@@ -233,6 +233,140 @@ export const sendFoundItemReportEmail = async (data: FoundItemReportEmailData): 
   await safeSendEmail(data.userEmail, `🟢 Found Item Logged – "${data.itemName}" | CampusConnect`, emailWrapper(body));
 };
 
+// 4b. OWNER NOTIFICATION EMAIL (for both Lost & Found items)
+export interface OwnerItemNotificationData {
+  itemType: 'Lost' | 'Found';
+  itemName: string;
+  category: string;
+  description: string;
+  location: string;
+  date: string;
+  reporterName: string;
+  reporterEmail: string;
+  itemId: string;
+  imageUrl?: string;
+}
+
+export const sendOwnerNewItemReportEmail = async (data: OwnerItemNotificationData): Promise<void> => {
+  const ownerEmail = process.env.OWNER_NOTIFICATION_EMAIL?.trim() || 'chinnivarma23@gmail.com';
+  const isLost = data.itemType === 'Lost';
+  const itemUrl = `${APP_URL()}/${isLost ? 'lost-items' : 'found-items'}/${data.itemId}`;
+  const subject = `CampusConnect — New ${data.itemType} Item Reported`;
+
+  const body = `
+    <p style="margin:0 0 6px;font-size:13px;color:#94a3b8;text-transform:uppercase;letter-spacing:2px;">Owner &amp; Admin Alert</p>
+    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:#f1f5f9;line-height:1.3;">
+      New ${data.itemType} Item Submitted 🚨
+    </h1>
+    <div style="background:#1e293b;border-radius:12px;padding:20px;margin-bottom:24px;">
+      ${data.imageUrl ? `<img src="${data.imageUrl}" alt="${data.itemName}" style="width:100%;max-height:220px;object-fit:cover;border-radius:8px;margin-bottom:16px;border:1px solid #334155;" />` : ''}
+      <div style="font-size:20px;font-weight:700;color:#f1f5f9;margin-bottom:8px;">${data.itemName}</div>
+      <div style="font-size:13px;color:#94a3b8;line-height:1.6;margin-bottom:16px;">${data.description}</div>
+      <table cellpadding="0" cellspacing="0" width="100%">
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;width:35%;">🏷️ Item Type</td>
+          <td style="padding:6px 0;font-size:13px;color:#f1f5f9;font-weight:600;">${data.itemType} Item</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">📂 Category</td>
+          <td style="padding:6px 0;font-size:13px;color:#cbd5e1;">${data.category}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">📍 Location</td>
+          <td style="padding:6px 0;font-size:13px;color:#cbd5e1;">${data.location}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">📅 Date</td>
+          <td style="padding:6px 0;font-size:13px;color:#cbd5e1;">${data.date}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">👤 Reporter</td>
+          <td style="padding:6px 0;font-size:13px;color:#f1f5f9;font-weight:600;">${data.reporterName}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">✉️ Reporter Email</td>
+          <td style="padding:6px 0;font-size:13px;color:#38bdf8;">${data.reporterEmail}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">🆔 Item ID</td>
+          <td style="padding:6px 0;font-size:12px;color:#94a3b8;font-family:monospace;">${data.itemId}</td>
+        </tr>
+        ${data.imageUrl ? `
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">🖼️ Image URL</td>
+          <td style="padding:6px 0;font-size:12px;color:#38bdf8;word-break:break-all;"><a href="${data.imageUrl}" style="color:#38bdf8;">${data.imageUrl}</a></td>
+        </tr>` : ''}
+      </table>
+    </div>
+    ${ctaButton(itemUrl, `View ${data.itemType} Item`)}
+  `;
+
+  await safeSendEmail(ownerEmail, subject, emailWrapper(body));
+};
+
+// 4c. OWNER PAYMENT NOTIFICATION EMAIL
+export interface OwnerPaymentNotificationData {
+  userName: string;
+  userEmail: string;
+  amount: number;
+  currency?: string;
+  transactionId: string;
+  razorpayPaymentId?: string;
+  date: string;
+  time: string;
+  purpose: string;
+  status: string;
+}
+
+export const sendOwnerPaymentNotificationEmail = async (data: OwnerPaymentNotificationData): Promise<void> => {
+  const ownerEmail = process.env.OWNER_NOTIFICATION_EMAIL?.trim() || 'chinnivarma23@gmail.com';
+  const subject = `CampusConnect — Payment Verified (₹${data.amount})`;
+
+  const body = `
+    <p style="margin:0 0 6px;font-size:13px;color:#94a3b8;text-transform:uppercase;letter-spacing:2px;">Payment Ledger Alert</p>
+    <h1 style="margin:0 0 20px;font-size:22px;font-weight:700;color:#f1f5f9;line-height:1.3;">
+      Payment Transaction Verified 💳
+    </h1>
+    <div style="background:#1e293b;border-radius:12px;padding:20px;margin-bottom:24px;">
+      <div style="font-size:26px;font-weight:900;color:#10b981;margin-bottom:12px;">₹${data.amount} ${data.currency || 'INR'}</div>
+      <table cellpadding="0" cellspacing="0" width="100%">
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;width:35%;">👤 Payer Name</td>
+          <td style="padding:6px 0;font-size:13px;color:#f1f5f9;font-weight:600;">${data.userName}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">✉️ Payer Email</td>
+          <td style="padding:6px 0;font-size:13px;color:#38bdf8;">${data.userEmail}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">🆔 Transaction ID</td>
+          <td style="padding:6px 0;font-size:12px;color:#94a3b8;font-family:monospace;">${data.transactionId}</td>
+        </tr>
+        ${data.razorpayPaymentId ? `
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">⚡ Gateway Payment ID</td>
+          <td style="padding:6px 0;font-size:12px;color:#cbd5e1;font-family:monospace;">${data.razorpayPaymentId}</td>
+        </tr>` : ''}
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">🎯 Purpose</td>
+          <td style="padding:6px 0;font-size:13px;color:#cbd5e1;">${data.purpose}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">📅 Date &amp; Time</td>
+          <td style="padding:6px 0;font-size:13px;color:#cbd5e1;">${data.date} at ${data.time}</td>
+        </tr>
+        <tr>
+          <td style="padding:6px 0;font-size:13px;color:#64748b;">📊 Status</td>
+          <td style="padding:6px 0;font-size:13px;color:#10b981;font-weight:700;">${data.status}</td>
+        </tr>
+      </table>
+    </div>
+    ${ctaButton(`${APP_URL()}/payments`, 'View Payment Ledger')}
+  `;
+
+  await safeSendEmail(ownerEmail, subject, emailWrapper(body));
+};
+
 // 5. MATCH DETECTED (sent to BOTH users)
 export interface MatchEmailData {
   lostUser: { name: string; email: string };

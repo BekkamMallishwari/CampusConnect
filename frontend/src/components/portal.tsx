@@ -1,5 +1,6 @@
 import { motion, type MotionProps } from 'framer-motion';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
+import { getApiOrigin } from '../lib/api';
 
 export type PortalTone = 'primary' | 'secondary' | 'accent' | 'success' | 'warning' | 'danger' | 'neutral';
 
@@ -217,9 +218,28 @@ export function PortalProgress({ value, tone = 'primary' }: { value: number; ton
   );
 }
 
+export const resolveImageUrl = (url?: string | null): string => {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:')
+  ) {
+    return trimmed;
+  }
+  const origin = getApiOrigin();
+  const path = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return `${origin}${path}`;
+};
+
 export const getPrimaryImage = (item?: { imageUrl?: string; images?: string[] | null }) => {
-  const gallery = item?.images?.filter(Boolean) ?? [];
-  return item?.imageUrl || gallery[0] || '';
+  if (!item) return '';
+  const gallery = (item.images || []).filter(Boolean);
+  const rawUrl = item.imageUrl || gallery[0] || '';
+  return resolveImageUrl(rawUrl);
 };
 
 export const formatCampusDate = (date?: string) => {
@@ -258,9 +278,10 @@ export function AvatarBadge({
       : size === 'xs'
       ? 'h-6 w-6 text-[10.5px]'
       : 'h-9 w-9 text-xs';
-  return avatar ? (
+  const resolvedAvatar = resolveImageUrl(avatar);
+  return resolvedAvatar ? (
     <img
-      src={avatar}
+      src={resolvedAvatar}
       alt={name || 'Avatar'}
       className={`shrink-0 rounded-full border border-white/70 object-cover shadow-xs ${sizeClass}`}
     />

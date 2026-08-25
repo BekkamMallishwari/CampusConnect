@@ -287,21 +287,33 @@ export type RewardType = {
 
 export type PaymentType = {
   _id: string;
-  matchId: string;
-  userId?: { _id: string; name: string; email: string };
-  finderId?: { _id: string; name: string; email: string };
+  transactionId?: string;
+  matchId?: string | MatchType;
+  userId?: { _id: string; name: string; email: string; avatar?: string } | string;
+  user?: { _id: string; name: string; email: string; avatar?: string } | string;
+  userName?: string;
+  userEmail?: string;
+  finderId?: { _id: string; name: string; email: string; avatar?: string } | string;
+  receiverName?: string;
+  receiverEmail?: string;
   rewardId?: string;
-  lostUserId?: { _id: string; name: string; email: string };
-  foundUserId?: { _id: string; name: string; email: string };
+  lostUserId?: { _id: string; name: string; email: string; avatar?: string } | string;
+  foundUserId?: { _id: string; name: string; email: string; avatar?: string } | string;
   amount: number;
+  currency?: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   razorpaySignature?: string;
-  paymentStatus?: 'PENDING' | 'SUCCESS' | 'FAILED' | 'Pending' | 'Completed' | 'Failed';
+  paymentStatus?: 'PENDING' | 'SUCCESS' | 'FAILED' | 'REFUNDED' | 'CANCELLED' | 'Pending' | 'Completed' | 'Failed';
   status?: string;
+  type?: 'PAYMENT' | 'REWARD' | 'REFUND' | 'ESCROW';
+  purpose?: string;
+  date?: string;
+  time?: string;
   receiptUrl?: string;
   paidAt?: string;
   createdAt: string;
+  updatedAt?: string;
 };
 
 export const api = axios.create({
@@ -316,14 +328,14 @@ api.interceptors.request.use((config) => {
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }
+  if (config.data instanceof FormData && config.headers) {
+    delete config.headers['Content-Type'];
+  }
   return config;
 });
 
 export const authApi = {
-  signup: (payload: FormData | Record<string, any>) => {
-    const headers = payload instanceof FormData ? { 'Content-Type': 'multipart/form-data' } : {};
-    return api.post<AuthResponse>('/auth/signup', payload, { headers });
-  },
+  signup: (payload: FormData | Record<string, any>) => api.post<AuthResponse>('/auth/signup', payload),
   login: (payload: Record<string, any>) => api.post<AuthResponse>('/auth/login', payload),
   googleLogin: (payload: { googleId: string; email: string; name: string; avatar?: string }) =>
     api.post<AuthResponse>('/auth/google', payload),
@@ -334,24 +346,15 @@ export const authApi = {
   forgotPassword: (email: string) => api.post<{ message: string }>('/auth/forgot-password', { email }),
   resetPassword: (payload: Record<string, any>) => api.post<{ message: string }>('/auth/reset-password', payload),
   getMe: () => api.get<{ user: UserType }>('/auth/me'),
-  updateProfile: (payload: FormData) =>
-    api.put<{ message: string; user: UserType }>('/auth/profile', payload, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+  updateProfile: (payload: FormData) => api.put<{ message: string; user: UserType }>('/auth/profile', payload),
 };
 
 export const lostItemsApi = {
   getAll: (params?: Record<string, any>) => api.get<{ items: LostItemType[] }>('/lost-items', { params }),
   getMyItems: () => api.get<{ items: LostItemType[] }>('/lost-items/my-items'),
   getById: (id: string) => api.get<{ item: LostItemType }>(`/lost-items/${id}`),
-  create: (formData: FormData) =>
-    api.post<{ message: string; item: LostItemType }>('/lost-items', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
-  update: (id: string, formData: FormData) =>
-    api.put<{ message: string; item: LostItemType }>(`/lost-items/${id}`, formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+  create: (formData: FormData) => api.post<{ message: string; item: LostItemType }>('/lost-items', formData),
+  update: (id: string, formData: FormData) => api.put<{ message: string; item: LostItemType }>(`/lost-items/${id}`, formData),
   delete: (id: string) => api.delete<{ message: string }>(`/lost-items/${id}`),
   markReturned: (id: string) => api.post<{ message: string; item: LostItemType }>(`/lost-items/${id}/mark-returned`),
 };
@@ -360,14 +363,8 @@ export const foundItemsApi = {
   getAll: (params?: Record<string, any>) => api.get<{ items: FoundItemType[] }>('/found-items', { params }),
   getMyItems: () => api.get<{ items: FoundItemType[] }>('/found-items/my-items'),
   getById: (id: string) => api.get<{ item: FoundItemType }>(`/found-items/${id}`),
-  create: (formData: FormData) =>
-    api.post<{ message: string; item: FoundItemType }>('/found-items', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
-  update: (id: string, formData: FormData) =>
-    api.put<{ message: string; item: FoundItemType }>(`/found-items/${id}`, formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+  create: (formData: FormData) => api.post<{ message: string; item: FoundItemType }>('/found-items', formData),
+  update: (id: string, formData: FormData) => api.put<{ message: string; item: FoundItemType }>(`/found-items/${id}`, formData),
   delete: (id: string) => api.delete<{ message: string }>(`/found-items/${id}`),
   markReturned: (id: string) => api.post<{ message: string; item: FoundItemType }>(`/found-items/${id}/mark-returned`),
 };
@@ -411,9 +408,7 @@ export const chatsApi = {
     if (text) fd.append('text', text);
     if (image) fd.append('image', image);
     if (location) fd.append('location', JSON.stringify(location));
-    return api.post<{ message: MessageType }>(`/chats/${chatId}/messages`, fd, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    });
+    return api.post<{ message: MessageType }>(`/chats/${chatId}/messages`, fd);
   },
 };
 
@@ -465,8 +460,15 @@ export const paymentsApi = {
       payment: PaymentType;
       match: MatchType;
     }>('/payments/verify', payload),
-  getById: (id: string) => api.get<{ success: boolean; payment: PaymentType }>(`/payments/${id}`),
-  getAll: () => api.get<{ payments: PaymentType[] }>('/payments'),
+  getById: (id: string) => api.get<{ success: boolean; payment: PaymentType; transaction?: PaymentType }>(`/payments/${id}`),
+  getAll: (params?: { page?: number; limit?: number; search?: string; status?: string; type?: string }) =>
+    api.get<{
+      success: boolean;
+      payments: PaymentType[];
+      transactions: PaymentType[];
+      isOwnerOrAdmin?: boolean;
+      pagination?: { total: number; page: number; limit: number; totalPages: number };
+    }>('/payments', { params }),
   downloadReceipt: (id: string) => api.get(`/payments/${id}/receipt`, { responseType: 'blob' }),
 };
 

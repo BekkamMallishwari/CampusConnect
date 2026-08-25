@@ -5,18 +5,28 @@ import { requireAuth, AuthRequest } from '../middleware/authMiddleware';
 
 const router = Router();
 
-const createLostItemSchema = z.object({
-  title: z.string().trim().min(2, 'Title must be at least 2 characters'),
+const lostFoundBaseSchema = z.object({
+  title: z.string().trim().min(2, 'Title must be at least 2 characters').optional(),
+  itemName: z.string().trim().min(2, 'Item name must be at least 2 characters').optional(),
   description: z.string().trim().min(5, 'Description must be at least 5 characters'),
   category: z.string().trim().min(2, 'Category is required'),
-  status: z.enum(['Lost', 'Found']),
-  location: z.string().trim().min(2, 'Location is required'),
-  date: z.string().or(z.date()),
-  contactInfo: z.string().trim().min(2, 'Contact Info is required'),
-  imageUrl: z.string().url().optional().or(z.literal('')),
+  status: z.enum(['Lost', 'Found']).optional(),
+  location: z.string().trim().min(2, 'Location is required').optional(),
+  lostLocation: z.string().trim().min(2, 'Location is required').optional(),
+  date: z.string().or(z.date()).optional(),
+  lostDate: z.string().or(z.date()).optional(),
+  contactInfo: z.string().trim().min(2, 'Contact Info is required').optional(),
+  contactNumber: z.string().trim().min(2, 'Contact number is required').optional(),
+  imageUrl: z.string().optional().or(z.literal('')),
+  images: z.array(z.string()).optional(),
 });
 
-const updateLostItemSchema = createLostItemSchema.partial();
+const createLostItemSchema = lostFoundBaseSchema.refine(
+  (data) => Boolean(data.title || data.itemName),
+  { message: 'Title or item name is required', path: ['title'] }
+);
+
+const updateLostItemSchema = lostFoundBaseSchema.partial();
 
 // GET /api/lost-found
 router.get('/', async (req, res, next) => {
@@ -26,7 +36,8 @@ router.get('/', async (req, res, next) => {
     const query: any = {};
     
     if (search) {
-      query.title = { $regex: search, $options: 'i' };
+      const searchRegex = { $regex: search, $options: 'i' };
+      query.$or = [{ itemName: searchRegex }, { description: searchRegex }];
     }
     if (category && category !== 'All') {
       query.category = category;
@@ -83,8 +94,20 @@ router.post('/', requireAuth, async (req: AuthRequest, res, next) => {
     }
 
     const userId = req.user?.userId;
+    const itemName = parsed.data.itemName || parsed.data.title || 'Untitled Item';
+    const lostLocation = parsed.data.lostLocation || parsed.data.location || 'Campus';
+    const lostDate = parsed.data.lostDate ? new Date(parsed.data.lostDate) : parsed.data.date ? new Date(parsed.data.date) : new Date();
+    const contactNumber = parsed.data.contactNumber || parsed.data.contactInfo || 'N/A';
+    const images = parsed.data.images || (parsed.data.imageUrl ? [parsed.data.imageUrl] : []);
+
     const item = await LostItem.create({
       ...parsed.data,
+      itemName,
+      lostLocation,
+      lostDate,
+      contactNumber,
+      images,
+      imageUrl: images[0] || '',
       postedBy: userId,
     });
 
@@ -113,7 +136,17 @@ router.put('/:id', requireAuth, async (req: AuthRequest, res, next) => {
       return res.status(403).json({ message: 'You can only edit your own posts' });
     }
 
-    Object.assign(item, parsed.data);
+    const updates: Record<string, any> = { ...parsed.data };
+    if (parsed.data.title && !parsed.data.itemName) updates.itemName = parsed.data.title;
+    if (parsed.data.location && !parsed.data.lostLocation) updates.lostLocation = parsed.data.location;
+    if (parsed.data.date && !parsed.data.lostDate) updates.lostDate = new Date(parsed.data.date);
+    if (parsed.data.contactInfo && !parsed.data.contactNumber) updates.contactNumber = parsed.data.contactInfo;
+    if (parsed.data.imageUrl) {
+      updates.imageUrl = parsed.data.imageUrl;
+      updates.images = [parsed.data.imageUrl];
+    }
+
+    Object.assign(item, updates);
     await item.save();
 
     return res.json({ message: 'Item updated successfully', item });
@@ -159,8 +192,6 @@ router.patch('/:id/claim', requireAuth, async (req: AuthRequest, res, next) => {
     }
 
     item.isClaimed = true;
-    // We can just keep claimedBy empty or we could allow them to pass a user ID, 
-    // but the requirements say "Mark as Claimed", so we just set it to true.
     await item.save();
 
     return res.json({ message: 'Item marked as claimed', item });

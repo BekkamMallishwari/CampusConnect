@@ -4,7 +4,7 @@ import { Request, Response, NextFunction } from 'express';
 import { Readable } from 'stream';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { cloudinary, configureCloudinary } from '../config/cloudinary';
+import { cloudinary, configureCloudinary, extractCloudinaryPublicId } from '../config/cloudinary';
 
 const getCloudinaryConfig = () => (configureCloudinary() ? true : null);
 
@@ -95,13 +95,7 @@ export const deleteCloudinaryImage = async (publicIdOrUrl: string): Promise<void
   const config = getCloudinaryConfig();
   if (!config || !publicIdOrUrl) return;
   try {
-    let publicId = publicIdOrUrl;
-    if (publicIdOrUrl.includes('cloudinary.com')) {
-      const parts = publicIdOrUrl.split('/');
-      const filename = parts[parts.length - 1].split('.')[0];
-      const folder = parts[parts.length - 2];
-      publicId = `${folder}/${filename}`;
-    }
+    const publicId = extractCloudinaryPublicId(publicIdOrUrl);
     await cloudinary.uploader.destroy(publicId);
     console.log(`[Cloudinary] Deleted image public_id: ${publicId}`);
   } catch (err) {

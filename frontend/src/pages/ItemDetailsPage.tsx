@@ -13,12 +13,13 @@ import {
   X,
   Edit,
   Gift,
+  Package,
 } from 'lucide-react';
 import { chatsApi, foundItemsApi, lostItemsApi, matchesApi, type LostItemType, type FoundItemType, type MatchType } from '../lib/api';
 import { useAuth } from '../contexts/AuthContext';
 import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
-import { AvatarBadge, PortalBadge, PortalProgress, getPrimaryImage, formatCampusDate, getStatusTone } from '../components/portal';
+import { AvatarBadge, PortalBadge, PortalProgress, getPrimaryImage, resolveImageUrl, formatCampusDate, getStatusTone } from '../components/portal';
 
 type ItemDetailsPageProps = {
   type: 'lost' | 'found';
@@ -46,20 +47,21 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
       try {
         const [itemRes, matchRes] = await Promise.all([
           isLost ? lostItemsApi.getById(id) : foundItemsApi.getById(id),
-          matchesApi.getAll(),
+          matchesApi.getAll().catch(() => ({ data: { matches: [] } })),
         ]);
 
         const fetchedItem = itemRes.data.item;
-        const itemMatches = (matchRes.data.matches || []).filter((match) =>
+        const itemMatches = (matchRes.data?.matches || []).filter((match) =>
           isLost ? match.lostItemId?._id === id : match.foundItemId?._id === id,
         );
 
         setItem(fetchedItem);
         setMatches(itemMatches);
 
-        const primary = getPrimaryImage(fetchedItem) || fetchedItem.images?.find(Boolean) || '';
+        const primary = getPrimaryImage(fetchedItem);
         setSelectedImage(primary);
-      } catch {
+      } catch (err: any) {
+        console.error('Failed to load item details:', err);
         toast.error('Failed to load item details.');
       } finally {
         setLoading(false);
@@ -69,12 +71,32 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
     fetchData();
   }, [id, isLost]);
 
+  const gallery = useMemo(() => {
+    if (!item) return [];
+    const allRaw = [item.imageUrl, ...(item.images || [])].filter(Boolean) as string[];
+    const resolved = allRaw.map((u) => resolveImageUrl(u)).filter(Boolean);
+    return Array.from(new Set(resolved));
+  }, [item]);
+
+  useEffect(() => {
+    if (gallery.length > 0 && (!selectedImage || !gallery.includes(selectedImage))) {
+      setSelectedImage(gallery[0]);
+    }
+  }, [gallery, selectedImage]);
+
   const activeMatch = useMemo(
     () => matches.find((match) => match.matchStatus !== 'Rejected') || null,
     [matches],
   );
 
-  const isOwner = item?.postedBy._id === user?.id;
+  const isOwner = Boolean(
+    user?.id && item?.postedBy && (
+      typeof item.postedBy === 'string'
+        ? item.postedBy === user.id
+        : (item.postedBy as any)._id === user.id || (item.postedBy as any).id === user.id
+    )
+  );
+
   const canContact = item && !isOwner && item.status !== 'Returned';
   const statusTone = getStatusTone(item?.status);
 
@@ -82,9 +104,10 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
     if (!item || !canContact) return;
     setContactLoading(true);
     try {
+      const ownerId = typeof item.postedBy === 'string' ? item.postedBy : (item.postedBy as any)._id || (item.postedBy as any).id;
       const res = await chatsApi.contactOwner({
         itemId: item._id,
-        ownerId: item.postedBy._id,
+        ownerId,
         itemType: type,
       });
       toast.success(res.data.created ? 'Conversation started.' : 'Conversation opened.');
@@ -118,22 +141,34 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
 
   if (!item) {
     return (
-      <div className="glass-panel py-20 text-center" style={{ color: 'var(--dash-text-muted)' }}>
-        Item report not found.
+      <div className="glass-panel mx-auto max-w-xl py-16 px-6 text-center space-y-4 my-10">
+        <Package size={48} className="mx-auto text-slate-400" />
+        <h2 className="text-xl font-bold" style={{ color: 'var(--dash-text-primary)' }}>Item Report Not Found</h2>
+        <p className="text-xs" style={{ color: 'var(--dash-text-muted)' }}>
+          The requested {isLost ? 'lost' : 'found'} item could not be found or may have been removed.
+        </p>
+        <Link
+          to={isLost ? '/lost-items' : '/found-items'}
+          className="dash-btn-primary inline-flex items-center gap-1.5 py-2 px-5 text-xs font-bold"
+        >
+          <ArrowLeft size={14} /> Return to {isLost ? 'Lost Items' : 'Found Items'}
+        </Link>
       </div>
     );
   }
 
-  const gallery = Array.from(new Set([item.imageUrl, ...(item.images || [])].filter(Boolean) as string[]));
   const locationLabel = isLost ? (item as LostItemType).lostLocation : (item as FoundItemType).foundLocation;
   const dateLabel = isLost ? (item as LostItemType).lostDate : (item as FoundItemType).foundDate;
   const itemRoute = isLost ? `/lost-items/edit/${item._id}` : `/found-items/edit/${item._id}`;
   const rewardAmount = (item as any).rewardAmount;
+  const postedByName = typeof item.postedBy === 'object' && item.postedBy !== null ? (item.postedBy as any).name : 'Campus Member';
+  const postedByEmail = typeof item.postedBy === 'object' && item.postedBy !== null ? (item.postedBy as any).email : '';
+  const postedByAvatar = typeof item.postedBy === 'object' && item.postedBy !== null ? (item.postedBy as any).avatar : undefined;
 
   return (
     <PageTransition className="mx-auto max-w-6xl space-y-6 py-4 pb-20 px-2 sm:px-4">
       {/* Lightbox Modal */}
-      {lightboxOpen && (
+      {lightboxOpen && selectedImage && (
         <div
           className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/90 p-4 backdrop-blur-md"
           onClick={() => setLightboxOpen(false)}
@@ -146,7 +181,7 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
             <X size={22} />
           </button>
           <img
-            src={selectedImage}
+            src={resolveImageUrl(selectedImage)}
             alt={item.itemName}
             className="max-h-[90vh] max-w-[90vw] rounded-2xl object-contain shadow-2xl"
           />
@@ -165,33 +200,41 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
         {isOwner && (
           <Link
             to={itemRoute}
-            className="dash-btn-secondary inline-flex items-center gap-1.5 py-1.5 px-3.5 text-xs font-bold"
+            className="dash-btn-secondary inline-flex items-center gap-1.5 py-1.5 px-3 text-xs font-bold text-indigo-600 dark:text-indigo-400"
           >
-            <Edit size={13} /> Edit Report
+            <Edit size={14} /> Edit Report
           </Link>
         )}
       </div>
 
       {/* Main Details Grid */}
       <section className="grid gap-6 lg:grid-cols-12">
-        {/* Left Column: Image Media Viewer */}
+        {/* Left Column: Photos */}
         <div className="lg:col-span-6 space-y-4">
-          <div className="glass-panel overflow-hidden p-3.5">
+          <div className="glass-panel p-4 sm:p-5">
+            {/* Main Display Image */}
             <div className="group relative aspect-4/3 overflow-hidden rounded-2xl bg-slate-950/80 flex items-center justify-center">
               {selectedImage ? (
                 <img
-                  src={selectedImage}
+                  src={resolveImageUrl(selectedImage)}
                   alt={item.itemName}
                   className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
+                  onError={() => {
+                    console.warn('[ItemDetailsPage] Image load error:', selectedImage);
+                  }}
                 />
               ) : (
-                <div className="text-slate-400 text-xs font-semibold">No photo attached</div>
+                <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500">
+                  <Package size={48} />
+                  <span className="mt-2 text-xs font-semibold">No photo attached</span>
+                </div>
               )}
               {selectedImage && (
                 <button
                   type="button"
                   onClick={() => setLightboxOpen(true)}
-                  className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white backdrop-blur-md opacity-0 transition group-hover:opacity-100"
+                  aria-label="View full size image"
+                  className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-xl bg-slate-950/70 text-white backdrop-blur-md opacity-0 transition group-hover:opacity-100 hover:bg-slate-950"
                 >
                   <Maximize2 size={15} />
                 </button>
@@ -201,20 +244,24 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
             {/* Thumbnail Strip */}
             {gallery.length > 1 && (
               <div className="mt-3 grid grid-cols-5 gap-2">
-                {gallery.map((img) => (
-                  <button
-                    key={img}
-                    type="button"
-                    onClick={() => setSelectedImage(img)}
-                    className={`aspect-square overflow-hidden rounded-xl border-2 transition ${
-                      selectedImage === img
-                        ? 'border-indigo-500 ring-2 ring-indigo-500/30'
-                        : 'border-transparent opacity-70 hover:opacity-100'
-                    }`}
-                  >
-                    <img src={img} alt={item.itemName} className="h-full w-full object-cover" />
-                  </button>
-                ))}
+                {gallery.map((img, idx) => {
+                  const resolvedSrc = resolveImageUrl(img);
+                  const isCurrent = selectedImage === img || resolveImageUrl(selectedImage) === resolvedSrc;
+                  return (
+                    <button
+                      key={`${img}-${idx}`}
+                      type="button"
+                      onClick={() => setSelectedImage(img)}
+                      className={`aspect-square overflow-hidden rounded-xl border-2 transition ${
+                        isCurrent
+                          ? 'border-indigo-500 ring-2 ring-indigo-500/30'
+                          : 'border-transparent opacity-70 hover:opacity-100'
+                      }`}
+                    >
+                      <img src={resolvedSrc} alt={`${item.itemName} thumbnail ${idx + 1}`} className="h-full w-full object-cover" />
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -336,10 +383,10 @@ export default function ItemDetailsPage({ type }: ItemDetailsPageProps) {
             </div>
 
             <div className="mt-3.5 flex items-center gap-3.5">
-              <AvatarBadge name={item.postedBy.name} avatar={item.postedBy.avatar} size="md" />
+              <AvatarBadge name={postedByName} avatar={postedByAvatar} size="md" />
               <div>
-                <h4 className="text-xs font-bold" style={{ color: 'var(--dash-text-primary)' }}>{item.postedBy.name}</h4>
-                <p className="text-[11px]" style={{ color: 'var(--dash-text-muted)' }}>{item.postedBy.email}</p>
+                <h4 className="text-xs font-bold" style={{ color: 'var(--dash-text-primary)' }}>{postedByName}</h4>
+                {postedByEmail && <p className="text-[11px]" style={{ color: 'var(--dash-text-muted)' }}>{postedByEmail}</p>}
               </div>
             </div>
           </div>

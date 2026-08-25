@@ -1,17 +1,19 @@
 import React, { useState, useRef } from 'react';
 import { Upload, X, Image as ImageIcon, RefreshCw, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+import { resolveImageUrl } from './portal';
 
 type ImageUploaderProps = {
   images?: string[];
   onChange?: (images: string[]) => void;
   onFilesChange?: (files: File[]) => void;
+  onRemove?: (index: number) => void;
   maxImages?: number;
   maxSizeMB?: number;
 };
 
 // Client-side image compression using HTML Canvas
-const compressImage = (file: File, maxWidth = 1600, quality = 0.82): Promise<{ file: File; dataUrl: string }> => {
+const compressImage = (file: File, maxWidth = 1600, quality = 0.85): Promise<{ file: File; dataUrl: string }> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.readAsDataURL(file);
@@ -59,8 +61,9 @@ export default function ImageUploader({
   images = [],
   onChange,
   onFilesChange,
+  onRemove,
   maxImages = 5,
-  maxSizeMB = 5,
+  maxSizeMB = 10,
 }: ImageUploaderProps) {
   const [dragActive, setDragActive] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -108,7 +111,7 @@ export default function ImageUploader({
     if (validFiles.length === 0) return;
 
     setUploading(true);
-    setProgress(20);
+    setProgress(30);
 
     try {
       const compressedResults = await Promise.all(
@@ -128,14 +131,14 @@ export default function ImageUploader({
       if (onFilesChange) onFilesChange(updatedFiles);
 
       setProgress(100);
-      toast.success(`${validFiles.length} image(s) processed and ready for Cloudinary upload!`);
+      toast.success(`${validFiles.length} image(s) attached and ready for upload.`);
     } catch (err: any) {
       toast.error(err?.message || 'Failed to process image file.');
     } finally {
       setTimeout(() => {
         setUploading(false);
         setProgress(0);
-      }, 400);
+      }, 300);
     }
   };
 
@@ -163,17 +166,28 @@ export default function ImageUploader({
     try {
       setUploading(true);
       const compressed = await compressImage(file);
-      const updatedUrls = [...images];
-      updatedUrls[replaceIndex] = compressed.dataUrl;
+      
+      if (onRemove) {
+        // If external removal handler is provided
+        onRemove(replaceIndex);
+        const updatedFiles = [...selectedFiles, compressed.file];
+        setSelectedFiles(updatedFiles);
+        if (onFilesChange) onFilesChange(updatedFiles);
+      } else {
+        const updatedUrls = [...images];
+        updatedUrls[replaceIndex] = compressed.dataUrl;
 
-      const updatedFiles = [...selectedFiles];
-      if (replaceIndex < updatedFiles.length) {
-        updatedFiles[replaceIndex] = compressed.file;
+        const updatedFiles = [...selectedFiles];
+        if (replaceIndex < updatedFiles.length) {
+          updatedFiles[replaceIndex] = compressed.file;
+        } else {
+          updatedFiles.push(compressed.file);
+        }
+
+        setSelectedFiles(updatedFiles);
+        if (onChange) onChange(updatedUrls);
+        if (onFilesChange) onFilesChange(updatedFiles);
       }
-
-      setSelectedFiles(updatedFiles);
-      if (onChange) onChange(updatedUrls);
-      if (onFilesChange) onFilesChange(updatedFiles);
       toast.success('Image replaced successfully.');
     } catch (err: any) {
       toast.error(err?.message || 'Failed to replace image.');
@@ -185,6 +199,10 @@ export default function ImageUploader({
   };
 
   const handleRemove = (index: number) => {
+    if (onRemove) {
+      onRemove(index);
+      return;
+    }
     const updatedUrls = images.filter((_, i) => i !== index);
     const updatedFiles = selectedFiles.filter((_, i) => i !== index);
 
@@ -265,7 +283,7 @@ export default function ImageUploader({
         {uploading && (
           <div className="mt-5 space-y-1.5">
             <div className="flex justify-between text-xs font-semibold text-blue-600 dark:text-blue-400">
-              <span>Compressing & Optimizing...</span>
+              <span>Optimizing image...</span>
               <span>{progress}%</span>
             </div>
             <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
@@ -313,13 +331,16 @@ export default function ImageUploader({
         <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {images.map((imgUrl, idx) => (
             <div
-              key={`preview-${idx}-${imgUrl.slice(-15)}`}
+              key={`preview-${idx}-${imgUrl.slice(-20)}`}
               className="group relative aspect-4/3 overflow-hidden rounded-2xl border border-slate-200/90 bg-slate-950 shadow-sm transition hover:shadow-md dark:border-slate-800"
             >
               <img
-                src={imgUrl}
+                src={resolveImageUrl(imgUrl)}
                 alt={`Uploaded image ${idx + 1}`}
                 className="h-full w-full object-cover transition duration-300 group-hover:scale-105 group-hover:opacity-90"
+                onError={(e) => {
+                  (e.target as HTMLImageElement).src = imgUrl;
+                }}
               />
 
               {/* Action Buttons */}

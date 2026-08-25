@@ -33,6 +33,8 @@ build/
 coverage/
 *.tsbuildinfo
 .vite/
+uploads/
+**/uploads/
 
 # Python virtual environments and caches
 venv/

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Calendar, MapPin, Edit, Trash2, BadgeCheck, ExternalLink, Gift, Package } from 'lucide-react';
 import type { LostItemType, FoundItemType } from '../lib/api';
@@ -12,6 +13,7 @@ type ItemCardProps = {
 };
 
 export default function ItemCard({ item, type, isOwner = false, onDelete, confidence }: ItemCardProps) {
+  const [imageError, setImageError] = useState(false);
   const imageUrl = getPrimaryImage(item);
   const itemDate = type === 'lost' ? (item as LostItemType).lostDate : (item as FoundItemType).foundDate;
   const itemLocation = type === 'lost' ? (item as LostItemType).lostLocation : (item as FoundItemType).foundLocation;
@@ -24,15 +26,13 @@ export default function ItemCard({ item, type, isOwner = false, onDelete, confid
       <div>
         <Link to={itemRoute} className="block no-underline">
           <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
-            {imageUrl ? (
+            {imageUrl && !imageError ? (
               <img
                 src={imageUrl}
                 alt={item.itemName}
                 className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                 loading="lazy"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).style.display = 'none';
-                }}
+                onError={() => setImageError(true)}
               />
             ) : (
               <div className="flex h-full w-full flex-col items-center justify-center text-slate-400 dark:text-slate-500">

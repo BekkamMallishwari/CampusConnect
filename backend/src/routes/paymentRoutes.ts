@@ -12,7 +12,7 @@ import UserModel from '../models/User';
 import { requireAuth, AuthRequest } from '../middleware/authMiddleware';
 import { emitToUser } from '../services/socketHub';
 import { sendSms } from '../services/smsService';
-import { sendRewardReceivedEmail } from '../services/emailService';
+import { sendRewardReceivedEmail, sendOwnerPaymentNotificationEmail } from '../services/emailService';
 
 const router = Router();
 
@@ -63,11 +63,30 @@ const finalizePaymentSuccess = async ({
   match: MatchDoc;
   razorpayPaymentId: string;
 }) => {
+  const now = new Date();
+  const dateStr = now.toISOString().split('T')[0];
+  const timeStr = now.toTimeString().split(' ')[0];
+
+  const [lostUser, foundUser, lostItem] = await Promise.all([
+    UserModel.findById(match.lostUserId),
+    UserModel.findById(match.foundUserId),
+    LostItemModel.findById(match.lostItemId),
+  ]);
+
   payment.razorpayPaymentId = razorpayPaymentId;
   payment.razorpaySignature = payment.razorpaySignature || '';
+  payment.transactionId = payment.transactionId || `TXN_${razorpayPaymentId}`;
+  payment.userName = lostUser?.name || 'Item Owner';
+  payment.userEmail = lostUser?.email || '';
+  payment.receiverName = foundUser?.name || 'Item Finder';
+  payment.receiverEmail = foundUser?.email || '';
+  payment.type = 'PAYMENT';
+  payment.purpose = lostItem?.itemName ? `Reward payment for "${lostItem.itemName}"` : 'CampusConnect Reward Payment';
+  payment.date = dateStr;
+  payment.time = timeStr;
   payment.paymentStatus = 'SUCCESS';
   payment.status = 'Completed';
-  payment.paidAt = new Date();
+  payment.paidAt = now;
   payment.receiptUrl = `/payments/receipt/${payment._id}`;
   await payment.save();
 
@@ -77,8 +96,8 @@ const finalizePaymentSuccess = async ({
   match.rewardPaid = true;
   match.paymentStatus = 'PAID';
   match.paymentId = payment._id as any;
-  match.transactionId = razorpayPaymentId;
-  match.paidAt = new Date();
+  match.transactionId = payment.transactionId;
+  match.paidAt = now;
   await match.save();
 
   const reward = await RewardModel.findOne({ matchId: match._id });
@@ -95,7 +114,7 @@ const finalizePaymentSuccess = async ({
       userId: match.lostUserId,
       type: 'Payment',
       title: '💳 Payment Successful!',
-      message: `Reward payment of ₹${payment.amount} completed. The item can now be returned.`,
+      message: `Reward payment of ₹${payment.amount} completed [${payment.transactionId}]. The item can now be returned.`,
       relatedId: match._id,
       relatedModel: 'Match',
     },
@@ -103,7 +122,7 @@ const finalizePaymentSuccess = async ({
       userId: match.foundUserId,
       type: 'Payment',
       title: '🎉 Reward Received!',
-      message: `Reward of ₹${payment.amount} received. Please hand over the item to the owner.`,
+      message: `Reward of ₹${payment.amount} received [${payment.transactionId}]. Please hand over the item to the owner.`,
       relatedId: match._id,
       relatedModel: 'Match',
     },
@@ -116,11 +135,13 @@ const finalizePaymentSuccess = async ({
     matchId: match._id.toString(),
     amount: payment.amount,
     paymentId: payment._id?.toString(),
+    transactionId: payment.transactionId,
   });
   emitToUser(finderUserId, 'payment:success', {
     matchId: match._id.toString(),
     amount: payment.amount,
     paymentId: payment._id?.toString(),
+    transactionId: payment.transactionId,
   });
   emitToUser(finderUserId, 'match:updated', { matchId: match._id.toString() });
   emitToUser(ownerUserId, 'match:updated', { matchId: match._id.toString() });
@@ -128,17 +149,54 @@ const finalizePaymentSuccess = async ({
   if (notifications[0]) emitToUser(ownerUserId, 'notification:new', notifications[0]);
   if (notifications[1]) emitToUser(finderUserId, 'notification:new', notifications[1]);
 
-  const [lostUser, foundUser, lostItem] = await Promise.all([
-    UserModel.findById(match.lostUserId),
-    UserModel.findById(match.foundUserId),
-    LostItemModel.findById(match.lostItemId),
-  ]);
+  // Project Owner email notification
+  sendOwnerPaymentNotificationEmail({
+    userName: payment.userName || 'Item Owner',
+    userEmail: payment.userEmail || '',
+    amount: payment.amount,
+    currency: payment.currency || 'INR',
+    transactionId: payment.transactionId || `TXN_${payment._id}`,
+    razorpayPaymentId: payment.razorpayPaymentId,
+    date: payment.date || dateStr,
+    time: payment.time || timeStr,
+    purpose: payment.purpose || 'CampusConnect Reward Payment',
+    status: 'SUCCESS',
+  }).catch((err) => console.error('[PaymentRoutes] Owner payment notification email error:', err));
+
+  // Project Owner in-app notification
+  try {
+    const ownerEmail = process.env.OWNER_NOTIFICATION_EMAIL?.trim().toLowerCase() || 'chinnivarma23@gmail.com';
+    const ownerUser = await UserModel.findOne({
+      $or: [{ email: ownerEmail }, { role: 'admin' }],
+    });
+
+    if (ownerUser && ownerUser._id.toString() !== ownerUserId && ownerUser._id.toString() !== finderUserId) {
+      const ownerNotif = await NotificationModel.create({
+        userId: ownerUser._id,
+        type: 'Payment',
+        title: '💳 Payment Transaction Verified',
+        message: `₹${payment.amount} reward payment by ${payment.userName} (${payment.userEmail}) verified [${payment.transactionId}].`,
+        relatedId: payment._id as any,
+        relatedModel: 'Payment',
+      });
+      emitToUser(ownerUser._id.toString(), 'notification:new', {
+        _id: ownerNotif._id,
+        title: ownerNotif.title,
+        message: ownerNotif.message,
+        type: ownerNotif.type,
+        createdAt: ownerNotif.createdAt,
+        isRead: false,
+      });
+    }
+  } catch (ownerNotifErr) {
+    console.error('[PaymentRoutes] Owner in-app notification error:', ownerNotifErr);
+  }
 
   if (lostUser?.phone) {
-    sendSms({ to: lostUser.phone, message: 'Payment completed successfully for your lost item.' }).catch(() => {});
+    sendSms({ to: lostUser.phone, message: `Payment of ₹${payment.amount} completed successfully. Txn ID: ${payment.transactionId}` }).catch(() => {});
   }
   if (foundUser?.phone) {
-    sendSms({ to: foundUser.phone, message: 'Reward payment received! You can now return the item.' }).catch(() => {});
+    sendSms({ to: foundUser.phone, message: `Reward payment of ₹${payment.amount} received! Txn ID: ${payment.transactionId}` }).catch(() => {});
   }
   if (foundUser?.email) {
     const itemName = lostItem?.itemName || 'your found item';
@@ -196,11 +254,18 @@ router.post('/create-order', requireAuth, async (req: AuthRequest, res: Response
       return;
     }
 
+    const [lostUser, foundUser, lostItem] = await Promise.all([
+      UserModel.findById(match.lostUserId),
+      UserModel.findById(match.foundUserId),
+      LostItemModel.findById(match.lostItemId),
+    ]);
+
     const existingPayment = await PaymentModel.findOne({
       matchId: match._id,
       paymentStatus: 'PENDING',
       razorpayOrderId: { $exists: true, $ne: null },
     });
+
     if (existingPayment?.razorpayOrderId) {
       const rKeyId = process.env.RAZORPAY_KEY_ID;
       if (!rKeyId) {
@@ -239,19 +304,29 @@ router.post('/create-order', requireAuth, async (req: AuthRequest, res: Response
       },
     });
 
+    const now = new Date();
     const payment = await PaymentModel.create({
       user: match.lostUserId,
       userId: match.lostUserId,
+      userName: lostUser?.name || 'Item Owner',
+      userEmail: lostUser?.email || '',
       finderId: match.foundUserId,
+      receiverName: foundUser?.name || 'Item Finder',
+      receiverEmail: foundUser?.email || '',
       matchId: match._id,
       item: match.lostItemId,
       itemModel: 'LostItem',
       amount: finalAmount,
+      currency: 'INR',
       razorpayOrderId: order.id,
       paymentStatus: 'PENDING',
+      status: 'Pending',
+      type: 'PAYMENT',
+      purpose: lostItem?.itemName ? `Reward payment for "${lostItem.itemName}"` : 'CampusConnect Reward Payment',
+      date: now.toISOString().split('T')[0],
+      time: now.toTimeString().split(' ')[0],
       lostUserId: match.lostUserId,
       foundUserId: match.foundUserId,
-      currency: 'INR',
     });
 
     const ownerUserId = match.lostUserId.toString();
@@ -380,10 +455,13 @@ router.get('/:id/receipt', requireAuth, async (req: AuthRequest, res: Response, 
     const userId = req.user!.userId;
     const ownerId = getIdString(payment.user) || getIdString(payment.userId) || getIdString(payment.lostUserId);
     const finderId = getIdString(payment.finderId) || getIdString(payment.foundUserId);
+    const reqUser = await UserModel.findById(userId);
+    const isOwnerOrAdmin = reqUser?.role === 'admin' || (reqUser?.email && reqUser.email.toLowerCase() === (process.env.OWNER_NOTIFICATION_EMAIL || 'chinnivarma23@gmail.com').toLowerCase());
+
     const isOwner = ownerId === userId;
     const isFinder = finderId === userId;
 
-    if (!isOwner && !isFinder) {
+    if (!isOwner && !isFinder && !isOwnerOrAdmin) {
       res.status(403).json({ success: false, message: 'Access denied' });
       return;
     }
@@ -395,7 +473,7 @@ router.get('/:id/receipt', requireAuth, async (req: AuthRequest, res: Response, 
 
     const doc = new PDFDocument({ size: 'A4', margin: 50 });
     res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename=campusconnect_receipt_${payment._id}.pdf`);
+    res.setHeader('Content-Disposition', `attachment; filename=campusconnect_receipt_${payment.transactionId || payment._id}.pdf`);
     doc.pipe(res);
 
     doc
@@ -409,14 +487,15 @@ router.get('/:id/receipt', requireAuth, async (req: AuthRequest, res: Response, 
 
     doc.moveTo(50, doc.y).lineTo(540, doc.y).strokeColor('#E5E7EB').lineWidth(1).stroke().moveDown(1.5);
 
-    doc.fontSize(14).fillColor('#0F172A').text('Payment Details').moveDown(0.5);
+    doc.fontSize(14).fillColor('#0F172A').text('Transaction Details').moveDown(0.5);
     const details = [
-      ['Receipt ID', payment._id.toString()],
-      ['Date & Time', payment.paidAt ? new Date(payment.paidAt).toLocaleString('en-IN') : new Date().toLocaleString('en-IN')],
-      ['Transaction ID', payment.razorpayPaymentId || 'N/A'],
-      ['Order ID', payment.razorpayOrderId || 'N/A'],
+      ['Transaction ID', payment.transactionId || `TXN_${payment._id}`],
+      ['Date & Time', payment.date && payment.time ? `${payment.date} ${payment.time}` : payment.paidAt ? new Date(payment.paidAt).toLocaleString('en-IN') : new Date().toLocaleString('en-IN')],
+      ['Gateway Payment ID', payment.razorpayPaymentId || 'N/A'],
+      ['Gateway Order ID', payment.razorpayOrderId || 'N/A'],
+      ['Purpose', payment.purpose || 'Reward Payment'],
       ['Status', 'PAYMENT SUCCESSFUL'],
-      ['Currency', 'INR'],
+      ['Currency', payment.currency || 'INR'],
     ] as const;
 
     doc.fontSize(11).fillColor('#334155');
@@ -429,8 +508,8 @@ router.get('/:id/receipt', requireAuth, async (req: AuthRequest, res: Response, 
 
     doc.moveTo(50, doc.y).lineTo(540, doc.y).strokeColor('#E5E7EB').lineWidth(1).stroke().moveDown(1);
 
-    const ownerName = getIdString(payment.user) ? (payment.user as { name?: string })?.name || 'Item Owner' : 'Item Owner';
-    const finderName = getIdString(payment.finderId) ? (payment.finderId as { name?: string })?.name || 'Item Finder' : 'Item Finder';
+    const ownerName = payment.userName || (getIdString(payment.user) ? (payment.user as { name?: string })?.name : 'Item Owner') || 'Item Owner';
+    const finderName = payment.receiverName || (getIdString(payment.finderId) ? (payment.finderId as { name?: string })?.name : 'Item Finder') || 'Item Finder';
 
     doc.fontSize(12).fillColor('#0F172A').text('Paid By (Item Owner):').fillColor('#334155').text(ownerName).moveDown(0.5);
     doc.fillColor('#0F172A').text('Paid To (Reward Finder):').fillColor('#334155').text(finderName).moveDown(2);
@@ -453,38 +532,128 @@ router.get('/:id', requireAuth, async (req: AuthRequest, res: Response, next: Ne
     const payment = await PaymentModel.findById(req.params.id)
       .populate('user', 'name email avatar')
       .populate('finderId', 'name email avatar')
+      .populate('lostUserId', 'name email avatar')
+      .populate('foundUserId', 'name email avatar')
       .populate('matchId')
       .populate('item');
 
     if (!payment) {
-      res.status(404).json({ success: false, message: 'Payment not found' });
+      res.status(404).json({ success: false, message: 'Transaction / Payment record not found' });
       return;
     }
 
-    res.json({ success: true, payment });
+    const userId = req.user!.userId;
+    const payerId = getIdString(payment.user) || getIdString(payment.userId) || getIdString(payment.lostUserId);
+    const receiverId = getIdString(payment.finderId) || getIdString(payment.foundUserId);
+    const reqUser = await UserModel.findById(userId);
+    const isOwnerOrAdmin = reqUser?.role === 'admin' || (reqUser?.email && reqUser.email.toLowerCase() === (process.env.OWNER_NOTIFICATION_EMAIL || 'chinnivarma23@gmail.com').toLowerCase());
+
+    if (payerId !== userId && receiverId !== userId && !isOwnerOrAdmin) {
+      res.status(403).json({ success: false, message: 'Access denied. You can only view your own transactions.' });
+      return;
+    }
+
+    res.json({ success: true, payment, transaction: payment });
   } catch (error) {
     next(error);
   }
 });
 
-
-
-router.get('/', requireAuth, async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
+// GET /api/payments (or /api/payments/transactions)
+const handleGetTransactions = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user!.userId;
-    const payments = await PaymentModel.find({
-      $or: [{ user: userId }, { userId }, { lostUserId: userId }, { finderId: userId }, { foundUserId: userId }],
-    })
+    const reqUser = await UserModel.findById(userId);
+    const ownerEmail = (process.env.OWNER_NOTIFICATION_EMAIL || 'chinnivarma23@gmail.com').toLowerCase();
+    const isOwnerOrAdmin = reqUser?.role === 'admin' || (reqUser?.email && reqUser.email.toLowerCase() === ownerEmail);
+
+    const { page = '1', limit = '20', search, status, type: txnType } = req.query;
+    const pageNum = Math.max(1, parseInt(page as string, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
+
+    const query: Record<string, any> = {};
+
+    if (!isOwnerOrAdmin) {
+      // Normal user sees ONLY their own payments / transactions
+      query.$or = [
+        { user: userId },
+        { userId },
+        { lostUserId: userId },
+        { finderId: userId },
+        { foundUserId: userId },
+        { payer: userId },
+        { receiver: userId },
+      ];
+    }
+
+    if (status && status !== 'All') {
+      const s = String(status).toUpperCase();
+      if (s === 'SUCCESS' || s === 'COMPLETED' || s === 'PAID') {
+        query.paymentStatus = { $in: ['SUCCESS', 'Completed', 'Paid'] };
+      } else if (s === 'PENDING') {
+        query.paymentStatus = { $in: ['PENDING', 'Pending'] };
+      } else if (s === 'FAILED') {
+        query.paymentStatus = { $in: ['FAILED', 'Failed'] };
+      } else {
+        query.paymentStatus = status;
+      }
+    }
+
+    if (txnType && txnType !== 'All') {
+      query.type = txnType;
+    }
+
+    if (search && typeof search === 'string' && search.trim().length > 0) {
+      const searchRegex = { $regex: search.trim(), $options: 'i' };
+      const searchConditions = [
+        { transactionId: searchRegex },
+        { razorpayPaymentId: searchRegex },
+        { razorpayOrderId: searchRegex },
+        { userName: searchRegex },
+        { userEmail: searchRegex },
+        { receiverName: searchRegex },
+        { receiverEmail: searchRegex },
+        { purpose: searchRegex },
+      ];
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, { $or: searchConditions }];
+        delete query.$or;
+      } else {
+        query.$or = searchConditions;
+      }
+    }
+
+    const total = await PaymentModel.countDocuments(query);
+    const payments = await PaymentModel.find(query)
       .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limitNum)
       .populate('user', 'name email avatar')
       .populate('finderId', 'name email avatar')
+      .populate('lostUserId', 'name email avatar')
+      .populate('foundUserId', 'name email avatar')
       .populate('matchId')
       .populate('item');
 
-    res.json({ success: true, payments });
+    res.json({
+      success: true,
+      payments,
+      transactions: payments,
+      isOwnerOrAdmin: Boolean(isOwnerOrAdmin),
+      pagination: {
+        total,
+        page: pageNum,
+        limit: limitNum,
+        totalPages: Math.ceil(total / limitNum) || 1,
+      },
+    });
   } catch (error) {
     next(error);
   }
-});
+};
+
+router.get('/', requireAuth, handleGetTransactions);
+router.get('/transactions', requireAuth, handleGetTransactions);
 
 export default router;

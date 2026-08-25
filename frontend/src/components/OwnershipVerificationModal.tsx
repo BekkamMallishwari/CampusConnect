@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, ShieldCheck, CheckCircle2, XCircle, Loader2 } from 'lucide-react';
 import { matchesApi, type MatchType } from '../lib/api';
 import { toast } from 'react-hot-toast';
+import { resolveImageUrl, getPrimaryImage } from './portal';
 
 interface OwnershipVerificationModalProps {
   match: MatchType;
@@ -96,9 +97,9 @@ export default function OwnershipVerificationModal({
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
           {/* Item Banner */}
           <div className="rounded-2xl p-4 flex items-center gap-4 border" style={{ borderColor: 'var(--glass-border)', background: 'rgba(99,102,241,0.04)' }}>
-            {match.lostItemId.imageUrl && (
+            {(getPrimaryImage(match.lostItemId) || match.lostItemId.imageUrl) && (
               <img
-                src={match.lostItemId.imageUrl}
+                src={getPrimaryImage(match.lostItemId) || resolveImageUrl(match.lostItemId.imageUrl)}
                 alt="item preview"
                 className="h-14 w-14 rounded-xl object-cover border"
                 style={{ borderColor: 'var(--glass-border)' }}

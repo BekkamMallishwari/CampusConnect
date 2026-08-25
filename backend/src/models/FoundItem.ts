@@ -55,17 +55,19 @@ const foundItemSchema = new Schema<IFoundItem>(
     timestamps: true,
     toJSON: {
       transform(_doc, ret: any) {
+        ret.images = Array.isArray(ret.images) && ret.images.length > 0 ? ret.images : (ret.imageUrl ? [ret.imageUrl] : []);
         ret.imageUrl = ret.imageUrl || (ret.images && ret.images.length > 0 ? ret.images[0] : '');
-        ret.imagePublicId = ret.imagePublicId || '';
-        ret.imagePublicIds = ret.imagePublicIds || [];
+        ret.imagePublicId = ret.imagePublicId || (ret.imagePublicIds && ret.imagePublicIds.length > 0 ? ret.imagePublicIds[0] : '');
+        ret.imagePublicIds = Array.isArray(ret.imagePublicIds) && ret.imagePublicIds.length > 0 ? ret.imagePublicIds : (ret.imagePublicId ? [ret.imagePublicId] : []);
         return ret;
       },
     },
     toObject: {
       transform(_doc, ret: any) {
+        ret.images = Array.isArray(ret.images) && ret.images.length > 0 ? ret.images : (ret.imageUrl ? [ret.imageUrl] : []);
         ret.imageUrl = ret.imageUrl || (ret.images && ret.images.length > 0 ? ret.images[0] : '');
-        ret.imagePublicId = ret.imagePublicId || '';
-        ret.imagePublicIds = ret.imagePublicIds || [];
+        ret.imagePublicId = ret.imagePublicId || (ret.imagePublicIds && ret.imagePublicIds.length > 0 ? ret.imagePublicIds[0] : '');
+        ret.imagePublicIds = Array.isArray(ret.imagePublicIds) && ret.imagePublicIds.length > 0 ? ret.imagePublicIds : (ret.imagePublicId ? [ret.imagePublicId] : []);
         return ret;
       },
     },

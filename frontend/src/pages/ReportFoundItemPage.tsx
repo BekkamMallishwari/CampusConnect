@@ -3,7 +3,7 @@ import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'react-hot-toast';
-import { ArrowLeft, Save, Wand2, MapPin, Tag, CheckCircle2, FileText, Loader2 } from 'lucide-react';
+import { ArrowLeft, Save, Wand2, MapPin, Tag, FileText, Loader2 } from 'lucide-react';
 import { foundItemsApi, aiApi } from '../lib/api';
 import PageTransition from '../components/PageTransition';
 import ImageUploader from '../components/ImageUploader';
@@ -24,6 +24,11 @@ type FormData = {
   rewardAmount?: number;
 };
 
+type ExistingImage = {
+  url: string;
+  publicId: string;
+};
+
 const labelCls = 'block text-xs font-bold uppercase tracking-wider mb-2 text-slate-700 dark:text-slate-200';
 
 export default function ReportFoundItemPage() {
@@ -33,9 +38,14 @@ export default function ReportFoundItemPage() {
   const queryClient = useQueryClient();
 
   const [enhancing, setEnhancing] = useState(false);
-  const [existingImagePublicIds, setExistingImagePublicIds] = useState<string[]>([]);
-  const [displayedImages, setDisplayedImages] = useState<string[]>([]);
+  const [existingImages, setExistingImages] = useState<ExistingImage[]>([]);
+  const [newImagePreviews, setNewImagePreviews] = useState<string[]>([]);
   const [newImageFiles, setNewImageFiles] = useState<File[]>([]);
+
+  const displayedImages = [
+    ...existingImages.map((img) => img.url),
+    ...newImagePreviews,
+  ];
 
   const {
     register,
@@ -59,7 +69,7 @@ export default function ReportFoundItemPage() {
 
   const watchAll = watch();
 
-  const itemNameValid = (watchAll.itemName?.trim().length || 0) >= 2;
+  const itemNameValid = (watchAll.itemName?.trim().length || 0) >= 1;
   const categoryValid = !!watchAll.category;
   const descLen = watchAll.description?.trim().length || 0;
   const descValid = descLen >= 5;
@@ -74,7 +84,8 @@ export default function ReportFoundItemPage() {
       (descValid ? 25 : descLen > 0 ? 10 : 0) +
       (conditionValid ? 15 : 0) +
       (locationValid ? 15 : 0) +
-      (dateValid ? 10 : 0)
+      (dateValid ? 10 : 0) +
+      (displayedImages.length > 0 ? 5 : 0)
   );
 
   useEffect(() => {
@@ -97,8 +108,11 @@ export default function ReportFoundItemPage() {
 
         const loadedUrls = item.images?.length ? item.images : item.imageUrl ? [item.imageUrl] : [];
         const loadedPublicIds = item.imagePublicIds?.length ? item.imagePublicIds : item.imagePublicId ? [item.imagePublicId] : [];
-        setExistingImagePublicIds(loadedPublicIds);
-        setDisplayedImages(loadedUrls);
+        const mapped: ExistingImage[] = loadedUrls.map((url, idx) => ({
+          url,
+          publicId: loadedPublicIds[idx] || '',
+        }));
+        setExistingImages(mapped);
       } catch (error: any) {
         toast.error(error.response?.data?.message || 'Failed to load found item details.');
       }
@@ -131,6 +145,21 @@ export default function ReportFoundItemPage() {
     }
   };
 
+  const handleRemoveImage = (index: number) => {
+    if (index < existingImages.length) {
+      setExistingImages((prev) => prev.filter((_, i) => i !== index));
+    } else {
+      const newIdx = index - existingImages.length;
+      setNewImagePreviews((prev) => prev.filter((_, i) => i !== newIdx));
+      setNewImageFiles((prev) => prev.filter((_, i) => i !== newIdx));
+    }
+  };
+
+  const handleImagesChange = (urls: string[]) => {
+    const newOnly = urls.slice(existingImages.length);
+    setNewImagePreviews(newOnly);
+  };
+
   const submitMutation = useMutation({
     mutationFn: async (data: FormData) => {
       const formData = new FormData();
@@ -146,11 +175,15 @@ export default function ReportFoundItemPage() {
         }
       });
 
-      const remoteUrls = displayedImages.filter((img) => img.startsWith('http://') || img.startsWith('https://'));
-      if (remoteUrls.length > 0) {
-        formData.append('existingImageUrls', JSON.stringify(remoteUrls));
-        formData.append('existingImagePublicIds', JSON.stringify(existingImagePublicIds.slice(0, remoteUrls.length)));
-      }
+      // Filter out base64 previews so only remote/stored URLs are in existingImageUrls
+      const remoteUrls = displayedImages.filter((img) => !img.startsWith('data:') && !img.startsWith('blob:'));
+      const remotePublicIds = remoteUrls.map((url) => {
+        const found = existingImages.find((e) => e.url === url);
+        return found ? found.publicId : '';
+      });
+
+      formData.append('existingImageUrls', JSON.stringify(remoteUrls));
+      formData.append('existingImagePublicIds', JSON.stringify(remotePublicIds));
 
       newImageFiles.forEach((file) => formData.append('images', file));
 
@@ -202,28 +235,17 @@ export default function ReportFoundItemPage() {
                 style={{ width: `${qualityScore}%` }}
               />
             </div>
-            <span className="text-xs font-black" style={{ color: 'var(--dash-text-primary)' }}>{qualityScore}%</span>
+            <span className="text-xs font-extrabold" style={{ color: 'var(--dash-text-primary)' }}>{qualityScore}%</span>
           </div>
         </div>
 
-        {/* Hero Glass Banner */}
-        <div className="glass-hero-banner p-6 sm:p-8">
-          <div className="flex items-center gap-4 relative z-10">
-            <div
-              className="flex h-12 w-12 items-center justify-center rounded-2xl text-white shadow-md"
-              style={{ background: 'linear-gradient(135deg, #10b981, #059669)' }}
-            >
-              <CheckCircle2 size={24} />
-            </div>
-            <div>
-              <h1 className="text-xl sm:text-2xl lg:text-3xl font-black tracking-tight" style={{ color: 'var(--dash-text-primary)' }}>
-                {isEdit ? 'Edit Found Item Report' : 'Report a Found Item'}
-              </h1>
-              <p className="mt-1 text-xs sm:text-sm font-medium" style={{ color: 'var(--dash-text-secondary)' }}>
-                Thank you for being an honest campus community member! Log the found item below to help return it.
-              </p>
-            </div>
-          </div>
+        <div className="space-y-1">
+          <h1 className="text-2xl font-black tracking-tight" style={{ color: 'var(--dash-text-primary)' }}>
+            {isEdit ? 'Edit Found Item Report' : 'Report a Found Item'}
+          </h1>
+          <p className="text-xs" style={{ color: 'var(--dash-text-secondary)' }}>
+            Help someone find what they've lost. Provide clear photos and accurate location info.
+          </p>
         </div>
 
         {/* Form Container */}
@@ -386,8 +408,9 @@ export default function ReportFoundItemPage() {
 
             <ImageUploader
               images={displayedImages}
-              onChange={(urls) => setDisplayedImages(urls)}
+              onChange={handleImagesChange}
               onFilesChange={(files) => setNewImageFiles(files)}
+              onRemove={handleRemoveImage}
             />
           </div>
 
