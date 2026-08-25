@@ -1,8 +1,43 @@
 import mongoose, { Document, Schema } from 'mongoose';
 import { IUser } from './User';
 
-export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED' | 'REFUNDED' | 'CANCELLED' | 'Pending' | 'Completed' | 'Failed';
+export type PaymentStatus =
+  | 'PENDING'
+  | 'SUCCESS'
+  | 'FAILED'
+  | 'REFUNDED'
+  | 'CANCELLED'
+  | 'Pending'
+  | 'Completed'
+  | 'Failed';
+
 export type TransactionType = 'PAYMENT' | 'REWARD' | 'REFUND' | 'ESCROW';
+
+export type ServiceType =
+  | 'LOST_FOUND_REWARD'
+  | 'EVENT_TICKET'
+  | 'CAMPUS_SERVICE'
+  | 'CANTEEN'
+  | 'GENERAL_PAYMENT';
+
+export type AIRiskLevel = 'low' | 'medium' | 'high';
+
+export type AICategory =
+  | 'successful_payment'
+  | 'temporary_payment_failure'
+  | 'unusual_transaction'
+  | 'high_risk_anomaly'
+  | 'potential_fraud'
+  | 'system_error';
+
+export type AIRecommendation =
+  | 'none'
+  | 'retry_payment'
+  | 'review_transaction'
+  | 'contact_support'
+  | 'auto_refund';
+
+export type RecoveryStatus = 'none' | 'unrecovered' | 'in_recovery' | 'recovered';
 
 export interface IPayment extends Document {
   transactionId?: string;
@@ -21,12 +56,15 @@ export interface IPayment extends Document {
   paymentStatus: PaymentStatus;
   status?: string;
   type: TransactionType;
+  serviceType: ServiceType;
   purpose: string;
   date?: string;
   time?: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
   razorpaySignature?: string;
+  paymentMethod?: string;
+  failureReason?: string;
   rewardId?: mongoose.Types.ObjectId;
   lostUserId?: mongoose.Types.ObjectId | IUser;
   foundUserId?: mongoose.Types.ObjectId | IUser;
@@ -35,6 +73,19 @@ export interface IPayment extends Document {
   payer?: mongoose.Types.ObjectId | IUser;
   receiver?: mongoose.Types.ObjectId | IUser;
   transactionReference?: string;
+
+  // ─── AI Finance Intelligence & Anomaly Detection ───────────────────────────
+  aiAnalyzed: boolean;
+  aiRiskScore: number;
+  aiRiskLevel: AIRiskLevel;
+  aiCategory: AICategory;
+  aiRecommendation: AIRecommendation;
+  aiReason?: string;
+  anomalyDetected: boolean;
+  recoveryStatus: RecoveryStatus;
+  recoveredByPaymentId?: mongoose.Types.ObjectId | IPayment;
+  recoveredAt?: Date;
+
   createdAt: Date;
   updatedAt: Date;
 }
@@ -66,6 +117,12 @@ const paymentSchema = new Schema<IPayment>(
       enum: ['PAYMENT', 'REWARD', 'REFUND', 'ESCROW'],
       default: 'PAYMENT',
     },
+    serviceType: {
+      type: String,
+      enum: ['LOST_FOUND_REWARD', 'EVENT_TICKET', 'CAMPUS_SERVICE', 'CANTEEN', 'GENERAL_PAYMENT'],
+      default: 'LOST_FOUND_REWARD',
+      index: true,
+    },
     purpose: {
       type: String,
       default: 'CampusConnect Reward Payment',
@@ -76,6 +133,8 @@ const paymentSchema = new Schema<IPayment>(
     razorpayOrderId: { type: String, index: true },
     razorpayPaymentId: { type: String, index: true },
     razorpaySignature: { type: String },
+    paymentMethod: { type: String, default: 'Razorpay UPI/Cards' },
+    failureReason: { type: String },
     rewardId: { type: Schema.Types.ObjectId, ref: 'Reward' },
     lostUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     foundUserId: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -84,6 +143,38 @@ const paymentSchema = new Schema<IPayment>(
     payer: { type: Schema.Types.ObjectId, ref: 'User' },
     receiver: { type: Schema.Types.ObjectId, ref: 'User' },
     transactionReference: { type: String },
+
+    // ─── AI Finance Intelligence Fields ──────────────────────────────────────
+    aiAnalyzed: { type: Boolean, default: false, index: true },
+    aiRiskScore: { type: Number, default: 10, min: 0, max: 100 },
+    aiRiskLevel: { type: String, enum: ['low', 'medium', 'high'], default: 'low', index: true },
+    aiCategory: {
+      type: String,
+      enum: [
+        'successful_payment',
+        'temporary_payment_failure',
+        'unusual_transaction',
+        'high_risk_anomaly',
+        'potential_fraud',
+        'system_error',
+      ],
+      default: 'successful_payment',
+    },
+    aiRecommendation: {
+      type: String,
+      enum: ['none', 'retry_payment', 'review_transaction', 'contact_support', 'auto_refund'],
+      default: 'none',
+    },
+    aiReason: { type: String },
+    anomalyDetected: { type: Boolean, default: false, index: true },
+    recoveryStatus: {
+      type: String,
+      enum: ['none', 'unrecovered', 'in_recovery', 'recovered'],
+      default: 'none',
+      index: true,
+    },
+    recoveredByPaymentId: { type: Schema.Types.ObjectId, ref: 'Payment' },
+    recoveredAt: { type: Date },
   },
   {
     timestamps: true,

@@ -21,6 +21,7 @@ const ChatPage = lazy(() => import('./pages/ChatPage'));
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
 const RewardsPage = lazy(() => import('./pages/RewardsPage'));
 const PaymentsPage = lazy(() => import('./pages/PaymentsPage'));
+const AIFinanceCenterPage = lazy(() => import('./pages/AIFinanceCenterPage'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage'));
 const AdminPage = lazy(() => import('./pages/AdminPage'));
 const CommunityPage = lazy(() => import('./pages/CommunityPage'));
@@ -100,6 +101,7 @@ export default function App() {
             <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/rewards" element={<RewardsPage />} />
             <Route path="/payments" element={<PaymentsPage />} />
+            <Route path="/finance-ai" element={<AIFinanceCenterPage />} />
             <Route path="/payments/confirm" element={<PaymentsPage />} />
             <Route path="/payments/success" element={<PaymentsPage />} />
             <Route path="/payments/cancel" element={<Navigate to="/dashboard" replace />} />

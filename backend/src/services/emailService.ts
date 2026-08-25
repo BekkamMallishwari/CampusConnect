@@ -71,7 +71,7 @@ const ctaButton = (href: string, label: string) =>
    </div>`;
 
 // Safe Dispatch Helper
-const safeSendEmail = async (to: string, subject: string, html: string) => {
+export const safeSendEmail = async (to: string, subject: string, html: string) => {
   const resend = getResend();
   if (!resend) {
     console.info(`[EmailService] Resend not configured. Simulated dispatch to ${to} | Subject: "${subject}"`);
@@ -92,6 +92,10 @@ const safeSendEmail = async (to: string, subject: string, html: string) => {
   } catch (err) {
     console.error(`[EmailService] Failed to send email to ${to}:`, err);
   }
+};
+
+export const sendEmail = async ({ to, subject, html }: { to: string; subject: string; html: string }): Promise<void> => {
+  await safeSendEmail(to, subject, html);
 };
 
 // 1. WELCOME EMAIL

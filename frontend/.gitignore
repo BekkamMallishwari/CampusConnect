@@ -20,6 +20,11 @@ dist-ssr
 !.env.example
 !.env.*.example
 *.local
+*.pem
+*.key
+*.crt
+*.cert
+credentials.json
 .vite
 
 # Editor directories and files

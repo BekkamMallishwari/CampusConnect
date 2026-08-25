@@ -285,6 +285,8 @@ export type RewardType = {
   }>;
 };
 
+export type AIRiskLevel = 'low' | 'medium' | 'high';
+
 export type PaymentType = {
   _id: string;
   transactionId?: string;
@@ -307,13 +309,57 @@ export type PaymentType = {
   paymentStatus?: 'PENDING' | 'SUCCESS' | 'FAILED' | 'REFUNDED' | 'CANCELLED' | 'Pending' | 'Completed' | 'Failed';
   status?: string;
   type?: 'PAYMENT' | 'REWARD' | 'REFUND' | 'ESCROW';
+  serviceType?: string;
+  failureReason?: string;
   purpose?: string;
   date?: string;
   time?: string;
   receiptUrl?: string;
   paidAt?: string;
+
+  // AI Finance Intelligence
+  aiAnalyzed?: boolean;
+  aiRiskScore?: number;
+  aiRiskLevel?: AIRiskLevel;
+  aiCategory?: string;
+  aiRecommendation?: string;
+  aiReason?: string;
+  anomalyDetected?: boolean;
+  recoveryStatus?: 'none' | 'unrecovered' | 'in_recovery' | 'recovered';
+  recoveredByPaymentId?: any;
+  recoveredAt?: string;
+
   createdAt: string;
   updatedAt?: string;
+};
+
+export type AIFinanceAnalyticsType = {
+  totalRevenue: number;
+  totalTransactions: number;
+  successfulTransactions: number;
+  failedTransactions: number;
+  failedAmount: number;
+  potentiallyRecoverableAmount: number;
+  recoveredAmount: number;
+  recoveryRate: number;
+  transactionsAnalyzed: number;
+  anomaliesDetected: number;
+  highRiskTransactions: number;
+  riskBreakdown: {
+    low: number;
+    medium: number;
+    high: number;
+  };
+};
+
+export type AIInsightType = {
+  id: string;
+  type: 'recovery' | 'anomaly' | 'operational';
+  title: string;
+  description: string;
+  impact: 'high' | 'critical' | 'positive';
+  metric: string;
+  actionText?: string;
 };
 
 export const api = axios.create({
@@ -438,8 +484,9 @@ export const paymentsApi = {
     razorpay_order_id: string;
     razorpay_payment_id: string;
     razorpay_signature: string;
-    matchId: string;
+    matchId?: string;
     paymentId?: string;
+    previousPaymentId?: string;
   }) =>
     api.post<{
       success: boolean;
@@ -451,8 +498,9 @@ export const paymentsApi = {
     razorpay_order_id: string;
     razorpay_payment_id: string;
     razorpay_signature: string;
-    matchId: string;
+    matchId?: string;
     paymentId?: string;
+    previousPaymentId?: string;
   }) =>
     api.post<{
       success: boolean;
@@ -460,8 +508,16 @@ export const paymentsApi = {
       payment: PaymentType;
       match: MatchType;
     }>('/payments/verify', payload),
-  getById: (id: string) => api.get<{ success: boolean; payment: PaymentType; transaction?: PaymentType }>(`/payments/${id}`),
-  getAll: (params?: { page?: number; limit?: number; search?: string; status?: string; type?: string }) =>
+  getAll: (params?: {
+    page?: number;
+    limit?: number;
+    search?: string;
+    status?: string;
+    type?: string;
+    riskLevel?: string;
+    anomalyOnly?: boolean;
+    recoveryOnly?: boolean;
+  }) =>
     api.get<{
       success: boolean;
       payments: PaymentType[];
@@ -469,7 +525,26 @@ export const paymentsApi = {
       isOwnerOrAdmin?: boolean;
       pagination?: { total: number; page: number; limit: number; totalPages: number };
     }>('/payments', { params }),
+  getById: (id: string) =>
+    api.get<{ success: boolean; payment: PaymentType; transaction: PaymentType }>(`/payments/${id}`),
   downloadReceipt: (id: string) => api.get(`/payments/${id}/receipt`, { responseType: 'blob' }),
+};
+
+export const financeAiApi = {
+  getAnalytics: () =>
+    api.get<{ success: boolean; isOwnerOrAdmin: boolean; analytics: AIFinanceAnalyticsType }>('/payments/ai/analytics'),
+  getInsights: () =>
+    api.get<{ success: boolean; insights: AIInsightType[] }>('/payments/ai/insights'),
+  retryPayment: (id: string) =>
+    api.post<{
+      success: boolean;
+      orderId: string;
+      amount: number;
+      currency: string;
+      keyId: string;
+      previousPaymentId: string;
+      matchId?: string;
+    }>(`/payments/${id}/retry`),
 };
 
 export type PostType = {

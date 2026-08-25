@@ -19,6 +19,7 @@ import {
   Copy,
   ChevronLeft,
   ChevronRight,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { paymentsApi, type PaymentType } from '../lib/api';
@@ -520,14 +521,23 @@ function PaymentHistoryPage() {
                 : 'Track all verified reward payments and escrow settlements associated with your CampusConnect account.'}
             </p>
           </div>
-          <button
-            onClick={() => fetchPayments(true)}
-            disabled={refreshing}
-            className="dash-btn-secondary shrink-0 py-2.5 px-4 text-xs font-bold"
-          >
-            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
-            <span>Refresh</span>
-          </button>
+          <div className="flex items-center gap-2.5">
+            <Link
+              to="/finance-ai"
+              className="dash-btn-primary shrink-0 py-2.5 px-4 text-xs font-bold inline-flex items-center gap-1.5 shadow-md"
+            >
+              <Sparkles size={13} />
+              <span>AI Finance Center</span>
+            </Link>
+            <button
+              onClick={() => fetchPayments(true)}
+              disabled={refreshing}
+              className="dash-btn-secondary shrink-0 py-2.5 px-4 text-xs font-bold"
+            >
+              <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
       </div>
 

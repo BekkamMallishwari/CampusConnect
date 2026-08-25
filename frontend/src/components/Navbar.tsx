@@ -24,6 +24,7 @@ import {
   Navigation,
   CreditCard,
   FileText,
+  Sparkles,
   type LucideIcon,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -216,6 +217,7 @@ export default function Navbar() {
     { name: 'Lost Items', path: '/lost-items', icon: Search },
     { name: 'Found Items', path: '/found-items', icon: PackageSearch },
     { name: 'Rewards', path: '/rewards', icon: Gift },
+    { name: 'Finance AI', path: '/finance-ai', icon: Sparkles },
     { name: 'Messages', path: '/messages', icon: MessageCircle, badge: unreadMessageCount },
     { name: 'Payments', path: '/payments', icon: CreditCard },
   ];
