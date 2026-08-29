@@ -28,7 +28,12 @@ export type AICategory =
   | 'unusual_transaction'
   | 'high_risk_anomaly'
   | 'potential_fraud'
-  | 'system_error';
+  | 'system_error'
+  | 'gateway_timeout'
+  | 'insufficient_funds'
+  | 'repeated_payment_failures'
+  | 'security_flag'
+  | 'high_value_failure';
 
 export type AIRecommendation =
   | 'none'
@@ -37,7 +42,23 @@ export type AIRecommendation =
   | 'contact_support'
   | 'auto_refund';
 
-export type RecoveryStatus = 'none' | 'unrecovered' | 'in_recovery' | 'recovered';
+export type RecoveryStatus =
+  | 'none'
+  | 'NOT_ELIGIBLE'
+  | 'REVENUE_AT_RISK'
+  | 'ANALYZING'
+  | 'RECOMMENDATION_READY'
+  | 'APPROVAL_REQUIRED'
+  | 'RECOVERY_ACTIVE'
+  | 'RECOVERED'
+  | 'FAILED'
+  | 'STOPPED'
+  | 'ESCALATED'
+  | 'unrecovered'
+  | 'in_recovery'
+  | 'recovered';
+
+export type RecoveryPriority = 'low' | 'medium' | 'high' | 'critical';
 
 export interface IPayment extends Document {
   transactionId?: string;
@@ -65,6 +86,7 @@ export interface IPayment extends Document {
   razorpaySignature?: string;
   paymentMethod?: string;
   failureReason?: string;
+  failureCode?: string;
   rewardId?: mongoose.Types.ObjectId;
   lostUserId?: mongoose.Types.ObjectId | IUser;
   foundUserId?: mongoose.Types.ObjectId | IUser;
@@ -74,6 +96,11 @@ export interface IPayment extends Document {
   receiver?: mongoose.Types.ObjectId | IUser;
   transactionReference?: string;
 
+  // ─── Razorpay Webhook & Event Integrity ──────────────────────────────────
+  webhookEventId?: string;
+  webhookVerified?: boolean;
+  webhookReceivedAt?: Date;
+
   // ─── AI Finance Intelligence & Anomaly Detection ───────────────────────────
   aiAnalyzed: boolean;
   aiRiskScore: number;
@@ -81,10 +108,35 @@ export interface IPayment extends Document {
   aiCategory: AICategory;
   aiRecommendation: AIRecommendation;
   aiReason?: string;
+  aiSummary?: string;
+  aiConfidence?: number;
+  aiStopCondition?: string;
+  aiExplanation?: string;
+  aiAnalyzedAt?: Date;
   anomalyDetected: boolean;
+
+  // ─── AI Revenue Recovery Lifecycle & Bounded Actions ───────────────────────
+  revenueAtRisk?: number;
+  recoveryEligible?: boolean;
+  recoveryReason?: string;
+  recoveryAction?: string;
+  recoveryPriority?: RecoveryPriority;
+  recoveryAttempts?: number;
+  recoveryMaxAttempts?: number;
+  recoveryStopReason?: string;
   recoveryStatus: RecoveryStatus;
+  recoveryStartedAt?: Date;
+  recoveryCompletedAt?: Date;
+  recoveredAmount?: number;
   recoveredByPaymentId?: mongoose.Types.ObjectId | IPayment;
   recoveredAt?: Date;
+
+  // ─── Human in the loop Approval ──────────────────────────────────────────
+  requiresHumanApproval?: boolean;
+  approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+  approvedBy?: mongoose.Types.ObjectId | IUser;
+  approvedAt?: Date;
+  rejectedReason?: string;
 
   createdAt: Date;
   updatedAt: Date;
@@ -135,6 +187,7 @@ const paymentSchema = new Schema<IPayment>(
     razorpaySignature: { type: String },
     paymentMethod: { type: String, default: 'Razorpay UPI/Cards' },
     failureReason: { type: String },
+    failureCode: { type: String },
     rewardId: { type: Schema.Types.ObjectId, ref: 'Reward' },
     lostUserId: { type: Schema.Types.ObjectId, ref: 'User' },
     foundUserId: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -144,20 +197,17 @@ const paymentSchema = new Schema<IPayment>(
     receiver: { type: Schema.Types.ObjectId, ref: 'User' },
     transactionReference: { type: String },
 
+    // ─── Webhook Tracking ───────────────────────────────────────────────────
+    webhookEventId: { type: String, sparse: true, index: true },
+    webhookVerified: { type: Boolean, default: false },
+    webhookReceivedAt: { type: Date },
+
     // ─── AI Finance Intelligence Fields ──────────────────────────────────────
     aiAnalyzed: { type: Boolean, default: false, index: true },
     aiRiskScore: { type: Number, default: 10, min: 0, max: 100 },
     aiRiskLevel: { type: String, enum: ['low', 'medium', 'high'], default: 'low', index: true },
     aiCategory: {
       type: String,
-      enum: [
-        'successful_payment',
-        'temporary_payment_failure',
-        'unusual_transaction',
-        'high_risk_anomaly',
-        'potential_fraud',
-        'system_error',
-      ],
       default: 'successful_payment',
     },
     aiRecommendation: {
@@ -166,15 +216,55 @@ const paymentSchema = new Schema<IPayment>(
       default: 'none',
     },
     aiReason: { type: String },
+    aiSummary: { type: String },
+    aiConfidence: { type: Number, default: 0.85, min: 0, max: 1 },
+    aiStopCondition: { type: String },
+    aiExplanation: { type: String },
+    aiAnalyzedAt: { type: Date },
     anomalyDetected: { type: Boolean, default: false, index: true },
+
+    // ─── AI Revenue Recovery Fields ──────────────────────────────────────────
+    revenueAtRisk: { type: Number, default: 0 },
+    recoveryEligible: { type: Boolean, default: false, index: true },
+    recoveryReason: { type: String },
+    recoveryAction: { type: String, default: 'none' },
+    recoveryPriority: { type: String, enum: ['low', 'medium', 'high', 'critical'], default: 'low', index: true },
+    recoveryAttempts: { type: Number, default: 0 },
+    recoveryMaxAttempts: { type: Number, default: 3 },
+    recoveryStopReason: { type: String },
     recoveryStatus: {
       type: String,
-      enum: ['none', 'unrecovered', 'in_recovery', 'recovered'],
+      enum: [
+        'none',
+        'NOT_ELIGIBLE',
+        'REVENUE_AT_RISK',
+        'ANALYZING',
+        'RECOMMENDATION_READY',
+        'APPROVAL_REQUIRED',
+        'RECOVERY_ACTIVE',
+        'RECOVERED',
+        'FAILED',
+        'STOPPED',
+        'ESCALATED',
+        'unrecovered',
+        'in_recovery',
+        'recovered',
+      ],
       default: 'none',
       index: true,
     },
+    recoveryStartedAt: { type: Date },
+    recoveryCompletedAt: { type: Date },
+    recoveredAmount: { type: Number, default: 0 },
     recoveredByPaymentId: { type: Schema.Types.ObjectId, ref: 'Payment' },
     recoveredAt: { type: Date },
+
+    // ─── Human in the Loop Approval ──────────────────────────────────────────
+    requiresHumanApproval: { type: Boolean, default: false },
+    approvalStatus: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
+    approvedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    approvedAt: { type: Date },
+    rejectedReason: { type: String },
   },
   {
     timestamps: true,

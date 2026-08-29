@@ -769,31 +769,40 @@ export default function ChatPage() {
               </div>
             </div>
 
-            {/* Chat Messages Body (Internally scrollable, flexible height) */}
+            {/* Chat Messages Body (Internally scrollable, flexible height with botanical floral wallpaper) */}
             <div
               ref={messagesContainerRef}
-              className="flex-1 min-h-0 space-y-3.5 overflow-y-auto p-4 sm:p-5"
-              style={{ background: 'var(--glass-bg-subtle)' }}
+              className="flex-1 min-h-0 space-y-3.5 overflow-y-auto p-4 sm:p-5 relative"
+              style={{
+                backgroundImage: 'url(/chat_wallpaper.png)',
+                backgroundSize: 'cover',
+                backgroundPosition: 'center',
+                backgroundRepeat: 'no-repeat',
+              }}
             >
+              {/* Subtle backdrop tint for readability in light and dark modes */}
+              <div className="absolute inset-0 pointer-events-none bg-emerald-950/5 dark:bg-slate-950/80 backdrop-blur-[0.5px]" />
+
               {messages.length === 0 ? (
-                <div className="flex h-full flex-col items-center justify-center space-y-2 py-12" style={{ color: 'var(--dash-text-muted)' }}>
-                  <MessageCircle size={36} style={{ color: 'var(--dash-accent)' }} />
-                  <p className="text-xs font-semibold text-center">Secure chat initialized. Send a message to coordinate handover.</p>
+                <div className="relative z-10 flex h-full flex-col items-center justify-center space-y-2 py-12 text-slate-700 dark:text-slate-300">
+                  <div className="h-12 w-12 rounded-2xl bg-white/90 dark:bg-slate-800/90 shadow-md flex items-center justify-center text-indigo-600 dark:text-indigo-400">
+                    <MessageCircle size={28} />
+                  </div>
+                  <p className="text-xs font-bold text-center bg-white/80 dark:bg-slate-800/80 px-3 py-1.5 rounded-full shadow-xs">
+                    Secure chat initialized. Send a message to coordinate handover.
+                  </p>
                 </div>
               ) : (
                 messages.map((msg) => {
                   const isMe = msg.senderId._id === user?.id;
                   return (
-                    <div key={msg._id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+                    <div key={msg._id} className={`relative z-10 flex ${isMe ? 'justify-end' : 'justify-start'}`}>
                       <div
-                        className={`max-w-[85%] rounded-2xl px-4 py-3 space-y-1.5 shadow-sm sm:max-w-md ${
+                        className={`max-w-[85%] rounded-2xl px-4 py-3 space-y-1.5 shadow-md sm:max-w-md ${
                           isMe
-                            ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-medium rounded-br-xs shadow-md'
-                            : 'glass-panel rounded-bl-xs border text-left'
+                            ? 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white font-medium rounded-br-xs'
+                            : 'bg-white/95 dark:bg-slate-800/95 rounded-bl-xs border border-slate-200/80 dark:border-slate-700/80 text-slate-900 dark:text-slate-100 text-left backdrop-blur-md'
                         }`}
-                        style={{
-                          color: isMe ? '#ffffff' : 'var(--dash-text-primary)',
-                        }}
                       >
                         {msg.imageUrl && (
                           <img
@@ -858,7 +867,7 @@ export default function ChatPage() {
               )}
 
               {someoneIsTyping && (
-                <div className="flex items-center gap-2 justify-start pl-2">
+                <div className="relative z-10 flex items-center gap-2 justify-start pl-2">
                   <div className="glass-panel flex items-center gap-1 px-3 py-1.5 shadow-xs">
                     <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:0ms]" />
                     <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:150ms]" />

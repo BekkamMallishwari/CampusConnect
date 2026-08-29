@@ -8,7 +8,9 @@
     "dev:watch": "nodemon --watch src --ext ts --exec ts-node src/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/src/server.js",
-    "lint": "npx tsc --noEmit"
+    "lint": "npx tsc --noEmit",
+    "qa:finance": "ts-node src/scripts/qa_finance_ai_verification.ts",
+    "qa:recovery": "ts-node src/scripts/qa_revenue_recovery_engine.ts"
   },
   "keywords": [],
   "author": "",

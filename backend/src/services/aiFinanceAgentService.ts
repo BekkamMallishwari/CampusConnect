@@ -1,19 +1,38 @@
 import mongoose from 'mongoose';
-import PaymentModel, { type IPayment, type AIRiskLevel, type AICategory, type AIRecommendation, type RecoveryStatus } from '../models/Payment';
+import PaymentModel, {
+  type IPayment,
+  type AIRiskLevel,
+  type AICategory,
+  type AIRecommendation,
+  type RecoveryStatus,
+  type RecoveryPriority,
+} from '../models/Payment';
+import PaymentAuditModel from '../models/PaymentAudit';
 import { executeFinanceActions } from './financeActionEngine';
 
 const OPENAI_API_URL = 'https://api.openai.com/v1/chat/completions';
 const DEFAULT_MODEL = 'gpt-4o-mini';
 
-export interface AITransactionAnalysisResult {
+export interface AIDiagnosisResult {
+  eligibleForRecovery: boolean;
+  revenueAtRisk: number;
   riskLevel: AIRiskLevel;
   riskScore: number;
+  failureCategory: string;
   category: AICategory;
-  anomalyDetected: boolean;
-  recommendation: AIRecommendation;
-  action: string;
+  diagnosis: string;
   reason: string;
+  recommendedAction: string;
+  action: string;
+  aiRecommendation: AIRecommendation;
+  recommendation: AIRecommendation;
+  priority: RecoveryPriority;
+  confidence: number;
+  stopCondition: string;
+  explanation: string;
+  requiresHumanApproval: boolean;
   recoveryStatus: RecoveryStatus;
+  anomalyDetected: boolean;
   detectedPatterns: string[];
 }
 
@@ -23,155 +42,226 @@ const getOpenAIApiKey = (): string | null => {
 };
 
 /**
- * Deterministic AI Anomaly Detection & Risk Assessment Engine
+ * Deterministic AI Diagnosis & Revenue-at-Risk Engine
+ * Based on Razorpay transaction telemetry, velocity, and failure evidence.
  */
-export const runRuleBasedAnalysis = async (payment: IPayment): Promise<AITransactionAnalysisResult> => {
-  let riskScore = 12; // Base baseline score
-  const detectedPatterns: string[] = [];
-  const isFailed = payment.paymentStatus === 'FAILED' || payment.paymentStatus === 'Failed';
-  const isSuccess = payment.paymentStatus === 'SUCCESS' || payment.paymentStatus === 'Completed';
+export const runRuleBasedDiagnosis = async (payment: IPayment): Promise<AIDiagnosisResult> => {
+  const isFailed = payment.paymentStatus === 'FAILED' || payment.paymentStatus === 'Failed' || payment.status === 'Failed';
+  const isSuccess = payment.paymentStatus === 'SUCCESS' || payment.paymentStatus === 'Completed' || payment.status === 'Completed';
 
-  if (isFailed) {
-    riskScore = 52;
+  let riskScore = isFailed ? 45 : 15;
+  const detectedPatterns: string[] = [];
+  const failureReason = (payment.failureReason || '').toLowerCase();
+  const failureCode = (payment.failureCode || '').toLowerCase();
+
+  const rawUser = (payment.user as any)?._id || payment.user || (payment as any).userId || (payment as any).lostUserId;
+  const userEmail = payment.userEmail || (payment.user as any)?.email;
+
+  // 1. Fetch user's historical transactions for baseline analysis
+  const queryConditions: any[] = [];
+  if (rawUser) {
+    queryConditions.push({ user: rawUser }, { userId: rawUser }, { lostUserId: rawUser });
+  }
+  if (userEmail) {
+    queryConditions.push({ userEmail: userEmail.toLowerCase() });
   }
 
-  const userId = payment.user || payment.userId || payment.lostUserId;
+  const pastTransactions = queryConditions.length > 0
+    ? await PaymentModel.find({
+        $or: queryConditions,
+        _id: { $ne: payment._id },
+      })
+        .sort({ createdAt: -1 })
+        .limit(20)
+    : [];
 
-  // 1. Fetch user's historical transactions for baseline modeling
-  const pastTransactions = await PaymentModel.find({
-    $or: [{ user: userId }, { userId }, { lostUserId: userId }],
-    _id: { $ne: payment._id },
-  })
-    .sort({ createdAt: -1 })
-    .limit(30);
-
-  // 2. Failure Velocity Check (Repeated payment failures in last 1 hour)
+  // 2. Velocity Check (failures in last 60 minutes)
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
   const recentFailures = pastTransactions.filter(
     (p) => (p.paymentStatus === 'FAILED' || p.paymentStatus === 'Failed') && new Date(p.createdAt) >= oneHourAgo,
   );
 
   if (isFailed && recentFailures.length >= 2) {
-    riskScore += 28;
-    detectedPatterns.push(`High failure frequency: ${recentFailures.length + 1} failed checkout attempts in under 60 minutes`);
+    riskScore += 30;
+    detectedPatterns.push(`High failure frequency: ${recentFailures.length + 1} failed checkout attempts in 60 mins`);
   }
 
-  // 3. Amount Spike / Deviation Analysis
-  const successfulPast = pastTransactions.filter(
-    (p) => p.paymentStatus === 'SUCCESS' || p.paymentStatus === 'Completed',
-  );
-
-  if (successfulPast.length >= 2) {
-    const sum = successfulPast.reduce((acc, p) => acc + (p.amount || 0), 0);
-    const meanAmount = sum / successfulPast.length;
-    if (payment.amount > meanAmount * 3.5 && payment.amount > 2000) {
-      riskScore += 22;
-      detectedPatterns.push(`Abnormal ticket size: ₹${payment.amount} is >3.5x user's historical average of ₹${Math.round(meanAmount)}`);
-    }
-  } else if (payment.amount >= 10000) {
+  // 3. Amount Spike / Value Check
+  if (payment.amount >= 10000) {
     riskScore += 18;
-    detectedPatterns.push(`High-value campus transaction: ₹${payment.amount}`);
+    detectedPatterns.push(`High ticket campus transaction: ₹${payment.amount}`);
   }
 
-  // 4. Off-Hours Transaction Timing (1:00 AM - 5:00 AM IST)
-  const txnDate = payment.paidAt || payment.createdAt || new Date();
-  const istHours = (new Date(txnDate).getUTCHours() + 5.5) % 24;
-  if (istHours >= 1 && istHours <= 5 && payment.amount > 1500) {
-    riskScore += 12;
-    detectedPatterns.push(`Off-hours high-value activity detected at ${Math.floor(istHours)}:${String(Math.floor((istHours % 1) * 60)).padStart(2, '0')} IST`);
+  // 4. Cryptographic / Security Check
+  if (failureReason.includes('signature') || failureReason.includes('tamper')) {
+    riskScore = Math.max(riskScore, 90);
+    detectedPatterns.push('Security Alert: Cryptographic signature mismatch detected');
   }
 
-  // 5. Signature Tampering / Security Flaw Check
-  if (payment.failureReason && payment.failureReason.toLowerCase().includes('signature')) {
-    riskScore = Math.max(riskScore, 88);
-    detectedPatterns.push('Security Alert: Cryptographic signature mismatch detected during verification');
+  // 5. Categorize Failure Reason & Diagnostics
+  let failureCategory = 'none';
+  let category: AICategory = 'successful_payment';
+  let diagnosis = 'Transaction aligns with standard campus payment parameters.';
+  let recommendedAction = 'none';
+  let aiRecommendation: AIRecommendation = 'none';
+  let priority: RecoveryPriority = 'low';
+  let eligibleForRecovery = false;
+  let revenueAtRisk = 0;
+  let stopCondition = 'No recovery required for settled transaction';
+  let requiresHumanApproval = false;
+  let explanation = 'Transaction is verified and settled cleanly through Razorpay.';
+
+  if (isFailed) {
+    revenueAtRisk = payment.amount;
+
+    if (failureReason.includes('signature') || failureReason.includes('tamper') || riskScore >= 85) {
+      failureCategory = 'security_flag';
+      category = 'high_risk_anomaly';
+      diagnosis = 'Payment rejected due to signature mismatch or abnormal telemetry.';
+      recommendedAction = 'manual_review';
+      aiRecommendation = 'review_transaction';
+      priority = 'critical';
+      eligibleForRecovery = false;
+      requiresHumanApproval = true;
+      stopCondition = 'Requires manual admin verification before retry is permitted';
+      explanation = 'Transaction was flagged by the anomaly detection layer for security review.';
+    } else if (failureReason.includes('insufficient') || failureCode.includes('insufficient')) {
+      failureCategory = 'insufficient_funds';
+      category = 'temporary_payment_failure';
+      diagnosis = 'Payer bank account reported insufficient funds during authorization.';
+      recommendedAction = 'alternate_payment_method';
+      aiRecommendation = 'retry_payment';
+      priority = 'high';
+      eligibleForRecovery = true;
+      stopCondition = 'Stop after 3 unsuccessful retry attempts or 24h expiration';
+      explanation = `₹${payment.amount} at risk due to bank balance constraints. Recommend switching to alternate payment method (UPI / Debit).`;
+    } else if (failureReason.includes('timeout') || failureReason.includes('network') || failureReason.includes('gateway') || failureCode.includes('gateway')) {
+      failureCategory = 'gateway_timeout';
+      category = 'temporary_payment_failure';
+      diagnosis = 'Temporary bank gateway timeout or network drop during 3D-Secure authentication.';
+      recommendedAction = 'retry_recommendation';
+      aiRecommendation = 'retry_payment';
+      priority = 'medium';
+      eligibleForRecovery = true;
+      stopCondition = 'Stop after 3 attempts or immediate successful payment';
+      explanation = `₹${payment.amount} is fully recoverable. Gateway timeout occurred during checkout. Instant retry recommended.`;
+    } else if (recentFailures.length >= 2) {
+      failureCategory = 'repeated_payment_failures';
+      category = 'temporary_payment_failure';
+      diagnosis = 'Repeated unsuccessful payment attempts detected across multiple sessions.';
+      recommendedAction = 'alternate_payment_method';
+      aiRecommendation = 'retry_payment';
+      priority = 'high';
+      eligibleForRecovery = true;
+      stopCondition = 'Stop if 3rd consecutive retry fails; escalate to support';
+      explanation = 'Multiple payment drops indicate potential card or bank authorization degradation. Recommend alternate payment rail.';
+    } else if (payment.amount >= 5000) {
+      failureCategory = 'high_value_failure';
+      category = 'temporary_payment_failure';
+      diagnosis = 'High-value transaction checkout dropped prior to bank capture.';
+      recommendedAction = 'customer_notification';
+      aiRecommendation = 'retry_payment';
+      priority = 'high';
+      eligibleForRecovery = true;
+      stopCondition = 'Stop after 48 hours or upon successful user settlement';
+      explanation = `High-value campus payment of ₹${payment.amount} interrupted. Personalized recovery reminder recommended.`;
+    } else {
+      failureCategory = 'temporary_payment_failure';
+      category = 'temporary_payment_failure';
+      diagnosis = failureReason ? `Payment failed: ${payment.failureReason}` : 'Temporary payment authorization drop.';
+      recommendedAction = 'retry_recommendation';
+      aiRecommendation = 'retry_payment';
+      priority = 'medium';
+      eligibleForRecovery = true;
+      stopCondition = 'Stop after 3 attempts or successful capture';
+      explanation = `₹${payment.amount} is eligible for automated bounded recovery.`;
+    }
+
+    if (!payment.failureReason && !payment.failureCode && pastTransactions.length === 0) {
+      diagnosis = 'Insufficient telemetry for specific root cause; standard gateway drop inferred.';
+      explanation = 'Insufficient evidence for precise diagnosis. Applying standard recoverable retry workflow.';
+    }
   }
 
-  // Clamp score between 0 and 99
-  riskScore = Math.min(99, Math.max(5, riskScore));
-
-  // Determine Categorization
+  // Determine Risk Level
   let riskLevel: AIRiskLevel = 'low';
   if (riskScore >= 75) riskLevel = 'high';
   else if (riskScore >= 40) riskLevel = 'medium';
 
-  const anomalyDetected = detectedPatterns.length > 0 && riskScore >= 50;
-
-  let category: AICategory = 'successful_payment';
-  let recommendation: AIRecommendation = 'none';
+  // Determine Recovery State Machine
   let recoveryStatus: RecoveryStatus = 'none';
-  let action = 'notify_success';
-  let reason = 'Transaction aligns with standard campus payment profiles.';
-
-  if (isFailed) {
-    if (riskScore >= 80) {
-      category = 'high_risk_anomaly';
-      recommendation = 'review_transaction';
-      action = 'notify_admin';
-      recoveryStatus = 'unrecovered';
-      reason = `Payment failure accompanied by elevated risk indicators (${detectedPatterns.join('; ')}).`;
+  if (payment.paymentStatus === 'SUCCESS' || payment.status === 'Completed') {
+    recoveryStatus = payment.recoveredByPaymentId ? 'RECOVERED' : 'none';
+  } else if (isFailed) {
+    if (payment.recoveryStatus === 'recovered' || payment.recoveryStatus === 'RECOVERED') {
+      recoveryStatus = 'RECOVERED';
+    } else if (payment.recoveryAttempts && payment.recoveryAttempts >= (payment.recoveryMaxAttempts || 3)) {
+      recoveryStatus = 'STOPPED';
+    } else if (requiresHumanApproval) {
+      recoveryStatus = 'APPROVAL_REQUIRED';
+    } else if (eligibleForRecovery) {
+      recoveryStatus = payment.recoveryStatus === 'in_recovery' || payment.recoveryStatus === 'RECOVERY_ACTIVE'
+        ? 'RECOVERY_ACTIVE'
+        : 'REVENUE_AT_RISK';
     } else {
-      category = 'temporary_payment_failure';
-      recommendation = 'retry_payment';
-      action = 'notify_student';
-      recoveryStatus = 'unrecovered';
-      reason = detectedPatterns.length > 0
-        ? `Payment encountered a gateway or network disruption. ${detectedPatterns.join('. ')}.`
-        : 'Payment failed due to temporary gateway or bank authorization timeout. The transaction is safely recoverable.';
-    }
-  } else if (isSuccess) {
-    if (riskScore >= 70) {
-      category = 'unusual_transaction';
-      recommendation = 'review_transaction';
-      action = 'notify_admin';
-      reason = `Successful settlement, but flagged for admin audit due to unusual pattern: ${detectedPatterns.join(', ')}.`;
-    } else {
-      category = 'successful_payment';
-      recommendation = 'none';
-      action = 'notify_success';
-      reason = 'Payment verified successfully via Razorpay gateway. Standard security criteria satisfied.';
+      recoveryStatus = 'NOT_ELIGIBLE';
     }
   }
 
+  // Calculate AI Confidence
+  const confidence = failureReason || failureCode ? 0.92 : pastTransactions.length > 0 ? 0.85 : 0.72;
+  const anomalyDetected = detectedPatterns.length > 0 || riskScore >= 60;
+
   return {
+    eligibleForRecovery,
+    revenueAtRisk,
     riskLevel,
-    riskScore,
+    riskScore: Math.min(99, Math.max(5, riskScore)),
+    failureCategory,
     category,
-    anomalyDetected,
-    recommendation,
-    action,
-    reason,
+    diagnosis,
+    reason: diagnosis,
+    recommendedAction,
+    action: recommendedAction === 'manual_review' ? 'notify_admin' : 'notify_student',
+    aiRecommendation,
+    recommendation: aiRecommendation,
+    priority,
+    confidence,
+    stopCondition,
+    explanation,
+    requiresHumanApproval,
     recoveryStatus,
+    anomalyDetected,
     detectedPatterns,
   };
 };
 
 /**
- * Optional LLM synthesis for natural language intelligence explanation
+ * Optional LLM synthesis for natural language business intelligence explanation
  */
 const synthesizeLLMExplanation = async (
   payment: IPayment,
-  ruleResult: AITransactionAnalysisResult,
+  diag: AIDiagnosisResult,
 ): Promise<string> => {
   const apiKey = getOpenAIApiKey();
-  if (!apiKey) return ruleResult.reason;
+  if (!apiKey) return diag.explanation;
 
-  const prompt = `You are the CampusConnect Autonomous Finance AI Agent. Analyze the following campus transaction and write a concise 1-2 sentence operational explanation for the finance dashboard.
+  const prompt = `You are the CampusConnect AI Revenue Recovery Engine. Provide a concise 1-2 sentence business explanation for why this payment failed and why the recommended recovery action was selected.
+Do not hallucinate facts.
 
 Transaction ID: ${payment.transactionId || payment._id}
 Amount: ₹${payment.amount}
 Status: ${payment.paymentStatus}
-Service Type: ${payment.serviceType || 'LOST_FOUND_REWARD'}
-Calculated Risk Level: ${ruleResult.riskLevel} (Score: ${ruleResult.riskScore}/100)
-Detected Patterns: ${ruleResult.detectedPatterns.join(', ') || 'Normal baseline'}
-Action: ${ruleResult.action}
-Recommendation: ${ruleResult.recommendation}
+Failure Category: ${diag.failureCategory}
+Diagnosis: ${diag.diagnosis}
+Recommended Action: ${diag.recommendedAction}
+Confidence: ${(diag.confidence * 100).toFixed(0)}%
 
-Return ONLY the 1-2 sentence explanation. Do not use markdown prefixes or bullet points.`;
+Return ONLY 1-2 sentences of professional fintech explanation.`;
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
+    const timeoutId = setTimeout(() => controller.abort(), 6000);
 
     const response = await fetch(OPENAI_API_URL, {
       method: 'POST',
@@ -183,28 +273,28 @@ Return ONLY the 1-2 sentence explanation. Do not use markdown prefixes or bullet
       body: JSON.stringify({
         model: process.env.OPENAI_MODEL || DEFAULT_MODEL,
         messages: [{ role: 'user', content: prompt }],
-        max_tokens: 120,
-        temperature: 0.2,
+        max_tokens: 100,
+        temperature: 0.1,
       }),
     });
 
     clearTimeout(timeoutId);
 
-    if (!response.ok) return ruleResult.reason;
+    if (!response.ok) return diag.explanation;
     const data = await response.json();
     const content = data?.choices?.[0]?.message?.content?.trim();
-    return content || ruleResult.reason;
+    return content || diag.explanation;
   } catch {
-    return ruleResult.reason;
+    return diag.explanation;
   }
 };
 
 /**
- * Primary Autonomous AI Finance Agent Entrypoint
+ * Primary Autonomous AI Finance & Revenue Recovery Analysis Entrypoint
  */
 export const analyzeTransaction = async (
   paymentId: string | mongoose.Types.ObjectId,
-): Promise<AITransactionAnalysisResult | null> => {
+): Promise<AIDiagnosisResult | null> => {
   try {
     const payment = await PaymentModel.findById(paymentId)
       .populate('user', 'name email phone')
@@ -215,38 +305,75 @@ export const analyzeTransaction = async (
       return null;
     }
 
-    // 1. Run deterministic rule-based analysis
-    const analysis = await runRuleBasedAnalysis(payment);
+    // 1. Run deterministic diagnostic engine
+    const diagnosis = await runRuleBasedDiagnosis(payment);
 
-    // 2. Synthesize natural language reason if LLM available
-    const enrichedReason = await synthesizeLLMExplanation(payment, analysis);
-    analysis.reason = enrichedReason;
+    // 2. Synthesize natural language reason if LLM is enabled
+    const enrichedExplanation = await synthesizeLLMExplanation(payment, diagnosis);
+    diagnosis.explanation = enrichedExplanation;
 
-    // 3. Persist AI analysis back to MongoDB Payment document
+    // 3. Persist AI fields to Payment document
     payment.aiAnalyzed = true;
-    payment.aiRiskScore = analysis.riskScore;
-    payment.aiRiskLevel = analysis.riskLevel;
-    payment.aiCategory = analysis.category;
-    payment.aiRecommendation = analysis.recommendation;
-    payment.aiReason = analysis.reason;
-    payment.anomalyDetected = analysis.anomalyDetected;
-    if (payment.recoveryStatus !== 'recovered') {
-      payment.recoveryStatus = analysis.recoveryStatus;
+    payment.aiRiskScore = diagnosis.riskScore;
+    payment.aiRiskLevel = diagnosis.riskLevel;
+    payment.aiCategory = (diagnosis.failureCategory as AICategory) || 'temporary_payment_failure';
+    payment.aiRecommendation = diagnosis.aiRecommendation;
+    payment.aiReason = diagnosis.diagnosis;
+    payment.aiSummary = diagnosis.explanation;
+    payment.aiExplanation = diagnosis.explanation;
+    payment.aiConfidence = diagnosis.confidence;
+    payment.aiStopCondition = diagnosis.stopCondition;
+    payment.aiAnalyzedAt = new Date();
+    payment.anomalyDetected = diagnosis.riskScore >= 60;
+
+    payment.revenueAtRisk = diagnosis.revenueAtRisk;
+    payment.recoveryEligible = diagnosis.eligibleForRecovery;
+    payment.recoveryReason = diagnosis.diagnosis;
+    payment.recoveryAction = diagnosis.recommendedAction;
+    payment.recoveryPriority = diagnosis.priority;
+    payment.requiresHumanApproval = diagnosis.requiresHumanApproval;
+
+    if (payment.recoveryStatus !== 'recovered' && payment.recoveryStatus !== 'RECOVERED') {
+      payment.recoveryStatus = diagnosis.recoveryStatus;
     }
 
     await payment.save();
 
+    // 4. Log AI Diagnosis to Immutable Audit Trail
+    await PaymentAuditModel.create({
+      paymentId: payment._id,
+      transactionId: payment.transactionId || `TXN_${payment._id}`,
+      razorpayPaymentId: payment.razorpayPaymentId,
+      razorpayOrderId: payment.razorpayOrderId,
+      webhookEventId: payment.webhookEventId,
+      eventType: 'AI_DIAGNOSIS_GENERATED',
+      actor: 'AI_AGENT',
+      actorName: 'CampusConnect AI Revenue Engine',
+      summary: `AI Diagnosis: ${diagnosis.diagnosis} | Action: ${diagnosis.recommendedAction} (Confidence: ${(diagnosis.confidence * 100).toFixed(0)}%)`,
+      details: {
+        riskScore: diagnosis.riskScore,
+        riskLevel: diagnosis.riskLevel,
+        failureCategory: diagnosis.failureCategory,
+        recommendedAction: diagnosis.recommendedAction,
+        stopCondition: diagnosis.stopCondition,
+        revenueAtRisk: diagnosis.revenueAtRisk,
+      },
+    });
+
     console.log(
-      `[AIFinanceAgent] Analyzed txn "${payment.transactionId || payment._id}": ` +
-        `Risk=${analysis.riskLevel} (${analysis.riskScore}), Category=${analysis.category}, Action=${analysis.action}`,
+      `[AIFinanceAgent] Diagnosed txn "${payment.transactionId || payment._id}": ` +
+        `Risk=${diagnosis.riskLevel} (${diagnosis.riskScore}), Action=${diagnosis.recommendedAction}, AtRisk=₹${diagnosis.revenueAtRisk}`,
     );
 
-    // 4. Trigger the safe Action Engine
-    await executeFinanceActions(payment, analysis);
+    // 5. Execute bounded autonomous actions
+    await executeFinanceActions(payment, diagnosis);
 
-    return analysis;
+    return diagnosis;
   } catch (error) {
     console.error('[AIFinanceAgent] Error analyzing transaction:', error);
     return null;
   }
 };
+
+export const runRuleBasedAnalysis = runRuleBasedDiagnosis;
+export type AITransactionAnalysisResult = AIDiagnosisResult;

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { motion } from 'framer-motion';
 import { AlertTriangle, CheckCircle, Loader2, X } from 'lucide-react';
 import { matchesApi, type MatchType } from '../lib/api';
 import { toast } from 'react-hot-toast';
@@ -27,8 +28,14 @@ export default function MarkReturnedModal({ match, onClose, onSuccess }: MarkRet
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="glass-panel w-full max-w-md overflow-hidden rounded-[22px] p-6 shadow-2xl transition-all space-y-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ duration: 0.2 }}
+        className="glass-panel w-full max-w-md overflow-hidden rounded-3xl p-6 shadow-2xl space-y-4 bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800"
+      >
         <div className="flex justify-end">
           <button
             onClick={onClose}
@@ -72,7 +79,7 @@ export default function MarkReturnedModal({ match, onClose, onSuccess }: MarkRet
             <span>Confirm Returned</span>
           </button>
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

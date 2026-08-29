@@ -25,6 +25,8 @@ import {
   CreditCard,
   FileText,
   Sparkles,
+  MoreHorizontal,
+  Info,
   type LucideIcon,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -53,6 +55,7 @@ export default function Navbar() {
   const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [locationPopoverOpen, setLocationPopoverOpen] = useState(false);
+  const [moreNavOpen, setMoreNavOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -60,6 +63,7 @@ export default function Navbar() {
 
   const dropdownRef = useRef<HTMLDivElement>(null);
   const locationPopoverRef = useRef<HTMLDivElement>(null);
+  const moreNavRef = useRef<HTMLDivElement>(null);
   const searchModalInputRef = useRef<HTMLInputElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
 
@@ -167,6 +171,7 @@ export default function Navbar() {
   useEffect(() => {
     setDropdownOpen(false);
     setLocationPopoverOpen(false);
+    setMoreNavOpen(false);
     setMobileMenuOpen(false);
     setSearchModalOpen(false);
   }, [location.pathname]);
@@ -178,6 +183,9 @@ export default function Navbar() {
       }
       if (locationPopoverRef.current && !locationPopoverRef.current.contains(event.target as Node)) {
         setLocationPopoverOpen(false);
+      }
+      if (moreNavRef.current && !moreNavRef.current.contains(event.target as Node)) {
+        setMoreNavOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
@@ -193,6 +201,7 @@ export default function Navbar() {
       if (event.key === 'Escape') {
         setSearchModalOpen(false);
         setLocationPopoverOpen(false);
+        setMoreNavOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -211,7 +220,22 @@ export default function Navbar() {
     }
   }, [mobileMenuOpen]);
 
-  const navItems: NavItem[] = [
+  const primaryNavItems: NavItem[] = [
+    { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
+    { name: 'Lost Items', path: '/lost-items', icon: Search },
+    { name: 'Found Items', path: '/found-items', icon: PackageSearch },
+    { name: 'Finance AI', path: '/finance-ai', icon: Sparkles },
+    { name: 'Payments', path: '/payments', icon: CreditCard },
+  ];
+
+  const secondaryNavItems: NavItem[] = [
+    { name: 'Campus Map', path: '/campus-map', icon: MapPin },
+    { name: 'Rewards', path: '/rewards', icon: Gift },
+    { name: 'Messages', path: '/messages', icon: MessageCircle, badge: unreadMessageCount },
+    { name: 'About', path: '/about', icon: Info },
+  ];
+
+  const allNavItems: NavItem[] = [
     { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
     { name: 'Campus Map', path: '/campus-map', icon: MapPin },
     { name: 'Lost Items', path: '/lost-items', icon: Search },
@@ -220,7 +244,12 @@ export default function Navbar() {
     { name: 'Finance AI', path: '/finance-ai', icon: Sparkles },
     { name: 'Messages', path: '/messages', icon: MessageCircle, badge: unreadMessageCount },
     { name: 'Payments', path: '/payments', icon: CreditCard },
+    { name: 'About', path: '/about', icon: Info },
   ];
+
+  const isSecondaryActive = secondaryNavItems.some((item) =>
+    item.path === '/dashboard' ? location.pathname === '/dashboard' : location.pathname.startsWith(item.path),
+  );
 
   const handleSearchSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -239,9 +268,9 @@ export default function Navbar() {
 
   return (
     <>
-      <header className="sticky top-2 z-50 w-full max-w-[1760px] mx-auto px-2 sm:px-4 lg:px-6 my-1.5">
+      <header className="sticky top-2 z-50 w-full max-w-7xl mx-auto px-2 sm:px-4 lg:px-6 my-1.5">
         <div
-          className={`flex h-[56px] sm:h-[60px] w-full items-center justify-between gap-1.5 xl:gap-2 2xl:gap-3 rounded-full border transition-all duration-200 px-3 sm:px-4 lg:px-4.5 xl:px-5 ${
+          className={`flex h-[56px] sm:h-[60px] w-full items-center justify-between gap-1 sm:gap-1.5 xl:gap-2 rounded-full border transition-all duration-200 px-3 sm:px-4 lg:px-4 xl:px-5 ${
             scrolled
               ? 'border-[rgba(15,23,42,0.10)] bg-[rgba(255,255,255,0.96)] shadow-md dark:border-slate-800 dark:bg-slate-900/95'
               : 'border-[rgba(15,23,42,0.08)] bg-[rgba(255,255,255,0.96)] shadow-xs dark:border-slate-800/80 dark:bg-slate-900'
@@ -260,9 +289,9 @@ export default function Navbar() {
             </Link>
           </div>
 
-          {/* 2. NAVIGATION LINKS */}
-          <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 2xl:gap-1.5 shrink-0">
-            {navItems.map((item) => {
+          {/* 2. NAVIGATION LINKS (Adaptive: Primary on lg/xl + More dropdown; Full on 2xl) */}
+          <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 shrink-0">
+            {primaryNavItems.map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink
@@ -270,7 +299,7 @@ export default function Navbar() {
                   to={item.path}
                   end={item.path === '/dashboard'}
                   className={({ isActive }) =>
-                    `inline-flex h-8 items-center gap-1.5 rounded-full px-2 xl:px-2.5 2xl:px-3 text-[11px] xl:text-[11.5px] 2xl:text-xs font-semibold transition-all duration-150 whitespace-nowrap focus:outline-none ${
+                    `inline-flex h-8 items-center gap-1.5 rounded-full px-2 xl:px-2.5 text-[11px] xl:text-[11.5px] font-semibold transition-all duration-150 whitespace-nowrap focus:outline-none ${
                       isActive
                         ? 'bg-slate-100/90 text-slate-900 font-bold dark:bg-slate-800 dark:text-white'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/80'
@@ -287,21 +316,113 @@ export default function Navbar() {
                 </NavLink>
               );
             })}
+
+            {/* Secondary Items / More Dropdown for 1024px-1399px */}
+            <div className="hidden lg:flex 2xl:hidden relative shrink-0" ref={moreNavRef}>
+              <button
+                type="button"
+                onClick={() => setMoreNavOpen((open) => !open)}
+                className={`inline-flex h-8 items-center gap-1 rounded-full px-2 xl:px-2.5 text-[11px] xl:text-[11.5px] font-semibold transition-all duration-150 whitespace-nowrap focus:outline-none ${
+                  isSecondaryActive || moreNavOpen
+                    ? 'bg-slate-100/90 text-slate-900 font-bold dark:bg-slate-800 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/80'
+                }`}
+                aria-expanded={moreNavOpen}
+                aria-label="More navigation links"
+              >
+                <MoreHorizontal size={14} className="shrink-0" />
+                <span>More</span>
+                {unreadMessageCount > 0 && (
+                  <span className="inline-flex items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.2 text-[8.5px] font-black text-white leading-none">
+                    {unreadMessageCount > 99 ? '99+' : unreadMessageCount}
+                  </span>
+                )}
+                <ChevronDown size={11} className={`transition-transform duration-150 ${moreNavOpen ? 'rotate-180' : ''}`} />
+              </button>
+
+              <AnimatePresence>
+                {moreNavOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.98 }}
+                    transition={{ duration: 0.15 }}
+                    className="absolute left-0 top-10 z-50 w-48 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl backdrop-blur-2xl dark:border-slate-800 dark:bg-slate-900"
+                  >
+                    {secondaryNavItems.map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <NavLink
+                          key={item.path}
+                          to={item.path}
+                          onClick={() => setMoreNavOpen(false)}
+                          className={({ isActive }) =>
+                            `flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold transition ${
+                              isActive
+                                ? 'bg-slate-100 text-slate-900 font-bold dark:bg-slate-800 dark:text-white'
+                                : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800'
+                            }`
+                          }
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Icon size={14} className="text-purple-600 dark:text-purple-400" />
+                            <span>{item.name}</span>
+                          </div>
+                          {!!item.badge && item.badge > 0 && (
+                            <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white">
+                              {item.badge > 99 ? '99+' : item.badge}
+                            </span>
+                          )}
+                        </NavLink>
+                      );
+                    })}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Direct Secondary Items on 2xl (>=1400px) */}
+            <div className="hidden 2xl:flex items-center gap-0.5 xl:gap-1 shrink-0">
+              {secondaryNavItems.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.path}
+                    to={item.path}
+                    className={({ isActive }) =>
+                      `inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap focus:outline-none ${
+                        isActive
+                          ? 'bg-slate-100/90 text-slate-900 font-bold dark:bg-slate-800 dark:text-white'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/70 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/80'
+                      }`
+                    }
+                  >
+                    <Icon size={13.5} className="shrink-0" />
+                    <span>{item.name}</span>
+                    {!!item.badge && item.badge > 0 ? (
+                      <span className="inline-flex items-center justify-center rounded-full bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white leading-none shadow-xs">
+                        {item.badge > 99 ? '99+' : item.badge}
+                      </span>
+                    ) : null}
+                  </NavLink>
+                );
+              })}
+            </div>
           </nav>
 
           {/* 3. RIGHT CONTROLS: [Search] [Location] [Theme] [Security] [Notifications] [Avatar] */}
-          <div className="flex items-center gap-1 xl:gap-1.5 2xl:gap-2 shrink-0">
-            {/* Search Bar */}
+          <div className="flex items-center gap-1 xl:gap-1.5 shrink-0">
+            {/* Desktop Search Bar (Visible on xl and above) */}
             <form
               onSubmit={handleSearchSubmit}
-              className="hidden lg:flex h-8 w-[110px] xl:w-[130px] 2xl:w-[150px] items-center overflow-hidden rounded-full border border-slate-200 bg-slate-100/70 px-2.5 transition-all focus-within:w-[160px] xl:focus-within:w-[185px] focus-within:border-purple-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-purple-500/20 dark:border-slate-800 dark:bg-slate-800/50 dark:focus-within:bg-slate-800"
+              className="hidden xl:flex h-8 w-[95px] 2xl:w-[125px] items-center overflow-hidden rounded-full border border-slate-200 bg-slate-100/70 px-2 transition-all focus-within:w-[150px] 2xl:focus-within:w-[170px] focus-within:border-purple-500 focus-within:bg-white focus-within:ring-2 focus-within:ring-purple-500/20 dark:border-slate-800 dark:bg-slate-800/50 dark:focus-within:bg-slate-800"
             >
               <button
                 type="submit"
-                className="flex items-center justify-center text-slate-400 hover:text-slate-700 transition mr-1.5 shrink-0 dark:hover:text-slate-200"
+                className="flex items-center justify-center text-slate-400 hover:text-slate-700 transition mr-1 shrink-0 dark:hover:text-slate-200"
                 aria-label="Search"
               >
-                <Search size={13} />
+                <Search size={12.5} />
               </button>
               <input
                 type="search"
@@ -313,26 +434,26 @@ export default function Navbar() {
               <button
                 type="button"
                 onClick={() => setSearchModalOpen(true)}
-                className="inline-flex shrink-0 items-center rounded border border-slate-200 bg-white px-1 py-0.2 text-[9px] font-bold text-slate-400 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-700 dark:text-slate-300"
+                className="inline-flex shrink-0 items-center rounded border border-slate-200 bg-white px-1 py-0.2 text-[8.5px] font-bold text-slate-400 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-700 dark:text-slate-300"
                 title="Open search modal (Ctrl+K or ⌘K)"
               >
-                <Command size={8} className="mr-0.5" />
+                <Command size={7.5} className="mr-0.5" />
                 K
               </button>
             </form>
 
-            {/* Mobile Search Button */}
+            {/* Mobile / Tablet / Medium-desktop Search Button */}
             <button
               type="button"
               onClick={() => setSearchModalOpen(true)}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition lg:hidden dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-white"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition xl:hidden dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300 dark:hover:text-white"
               aria-label="Open search"
             >
-              <Search size={14} />
+              <Search size={13.5} />
             </button>
 
             {/* Location Pill */}
-            <div className="relative shrink-0" ref={locationPopoverRef}>
+            <div className="relative shrink-0 hidden sm:block" ref={locationPopoverRef}>
               <button
                 type="button"
                 onClick={() => {
@@ -341,7 +462,7 @@ export default function Navbar() {
                     requestLocation().catch(() => {});
                   }
                 }}
-                className={`relative inline-flex h-8 items-center gap-1.5 rounded-full border transition px-2.5 text-[11px] font-semibold max-w-[120px] xl:max-w-[140px] 2xl:max-w-[160px] ${
+                className={`relative inline-flex h-8 items-center gap-1 rounded-full border transition px-2 text-[11px] font-semibold max-w-[95px] xl:max-w-[115px] 2xl:max-w-[140px] shrink-0 ${
                   geoStatus === 'granted'
                     ? 'border-emerald-300/90 bg-emerald-50/90 text-emerald-800 hover:bg-emerald-100/90 dark:border-emerald-800/80 dark:bg-emerald-950/60 dark:text-emerald-300'
                     : geoStatus === 'requesting'
@@ -352,14 +473,14 @@ export default function Navbar() {
                 title={locationInfo ? `Live Location: ${locationInfo.name}` : 'Access Current Location'}
               >
                 {geoStatus === 'requesting' ? (
-                  <Loader2 size={13} className="animate-spin text-emerald-600 shrink-0" />
+                  <Loader2 size={12} className="animate-spin text-emerald-600 shrink-0" />
                 ) : (
-                  <MapPin size={13} className={geoStatus === 'granted' ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-slate-500 dark:text-slate-400 shrink-0'} />
+                  <MapPin size={12} className={geoStatus === 'granted' ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-slate-500 dark:text-slate-400 shrink-0'} />
                 )}
-                <span className="truncate text-[11px]">
+                <span className="truncate text-[10.5px] xl:text-[11px]">
                   {geoStatus === 'granted' && locationInfo ? locationInfo.name : 'Location'}
                 </span>
-                <ChevronDown size={11} className="text-emerald-600/80 dark:text-emerald-400/80 shrink-0" />
+                <ChevronDown size={10} className="text-emerald-600/80 dark:text-emerald-400/80 shrink-0" />
               </button>
 
               <AnimatePresence>
@@ -493,19 +614,31 @@ export default function Navbar() {
               )}
             </Link>
 
-            {/* Compact Profile Avatar Button (No user text in navbar bar) */}
+            {/* Compact Profile Avatar Button (Strict Section 31: Single uppercase initial avatar, no visible text) */}
             {user ? (
               <div className="relative shrink-0" ref={dropdownRef}>
                 <button
                   type="button"
                   onClick={() => setDropdownOpen((open) => !open)}
-                  className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white p-0.5 transition hover:ring-2 hover:ring-purple-500/30 focus:outline-none dark:border-slate-800 dark:bg-slate-800"
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white p-0.5 transition hover:ring-2 hover:ring-orange-500/40 focus:outline-none dark:border-slate-800 dark:bg-slate-800"
                   aria-expanded={dropdownOpen}
                   aria-label="User account menu"
-                  title={`Account: ${user.name}`}
+                  title="User account"
                 >
                   <div className="relative flex items-center justify-center">
-                    <AvatarBadge name={user.name} avatar={user.avatar} size="xs" />
+                    <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-amber-500 to-orange-500 text-[11px] font-black text-white shadow-xs">
+                      {(() => {
+                        const name = (user as any).displayName || user.name || (user as any).fullName || (user as any).firstName;
+                        if (name && typeof name === 'string' && name.trim().length > 0) {
+                          return name.trim().charAt(0).toUpperCase();
+                        }
+                        if (user.email && typeof user.email === 'string' && user.email.trim().length > 0) {
+                          const beforeAt = user.email.split('@')[0].trim();
+                          if (beforeAt.length > 0) return beforeAt.charAt(0).toUpperCase();
+                        }
+                        return 'U';
+                      })()}
+                    </div>
                     <span className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full border border-white bg-emerald-500 dark:border-slate-900" />
                   </div>
                 </button>
@@ -675,7 +808,7 @@ export default function Navbar() {
                 </div>
 
                 <nav className="grid gap-1.5 sm:grid-cols-2">
-                  {navItems.map((item) => {
+                  {allNavItems.map((item) => {
                     const Icon = item.icon;
                     return (
                       <NavLink

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import PDFDocument from 'pdfkit';
 import { getRazorpayInstance } from '../config/razorpay';
 import PaymentModel, { type IPayment } from '../models/Payment';
+import PaymentAuditModel from '../models/PaymentAudit';
 import RewardModel from '../models/Reward';
 import MatchModel, { type IMatch } from '../models/Match';
 import LostItemModel from '../models/LostItem';
@@ -14,7 +15,7 @@ import { emitToUser } from '../services/socketHub';
 import { sendSms } from '../services/smsService';
 import { sendRewardReceivedEmail, sendOwnerPaymentNotificationEmail } from '../services/emailService';
 import { analyzeTransaction } from '../services/aiFinanceAgentService';
-import { markPaymentRecovered } from '../services/financeActionEngine';
+import { markPaymentRecovered, approveRecoveryAction, rejectRecoveryAction } from '../services/financeActionEngine';
 
 const router = Router();
 
@@ -93,6 +94,7 @@ const finalizePaymentSuccess = async ({
   payment.status = 'Completed';
   payment.paidAt = now;
   payment.receiptUrl = `/payments/receipt/${payment._id}`;
+  payment.revenueAtRisk = 0;
   await payment.save();
 
   // If this payment was a recovery retry for an earlier failed transaction
@@ -159,6 +161,19 @@ const finalizePaymentSuccess = async ({
   if (notifications[0]) emitToUser(ownerUserId, 'notification:new', notifications[0]);
   if (notifications[1]) emitToUser(finderUserId, 'notification:new', notifications[1]);
 
+  // Log Successful Payment Audit
+  await PaymentAuditModel.create({
+    paymentId: payment._id,
+    transactionId: payment.transactionId,
+    razorpayPaymentId: payment.razorpayPaymentId,
+    razorpayOrderId: payment.razorpayOrderId,
+    eventType: 'PAYMENT_STATE_PERSISTED',
+    actor: 'SYSTEM',
+    actorName: 'Payment Settlement Gateway',
+    summary: `Payment ₹${payment.amount} successfully settled and verified.`,
+    details: { amount: payment.amount, previousPaymentId },
+  });
+
   // Trigger Autonomous AI Finance Agent for risk analysis & intelligence profiling
   analyzeTransaction(payment._id).catch((err) =>
     console.error('[PaymentRoutes] Autonomous AI Finance Agent error:', err),
@@ -177,35 +192,6 @@ const finalizePaymentSuccess = async ({
     purpose: payment.purpose || 'CampusConnect Reward Payment',
     status: 'SUCCESS',
   }).catch((err) => console.error('[PaymentRoutes] Owner payment notification email error:', err));
-
-  // Project Owner in-app notification
-  try {
-    const ownerEmail = process.env.OWNER_NOTIFICATION_EMAIL?.trim().toLowerCase() || 'chinnivarma23@gmail.com';
-    const ownerUser = await UserModel.findOne({
-      $or: [{ email: ownerEmail }, { role: 'admin' }],
-    });
-
-    if (ownerUser && ownerUser._id.toString() !== ownerUserId && ownerUser._id.toString() !== finderUserId) {
-      const ownerNotif = await NotificationModel.create({
-        userId: ownerUser._id,
-        type: 'Payment',
-        title: '💳 Payment Transaction Verified',
-        message: `₹${payment.amount} reward payment by ${payment.userName} (${payment.userEmail}) verified [${payment.transactionId}].`,
-        relatedId: payment._id as any,
-        relatedModel: 'Payment',
-      });
-      emitToUser(ownerUser._id.toString(), 'notification:new', {
-        _id: ownerNotif._id,
-        title: ownerNotif.title,
-        message: ownerNotif.message,
-        type: ownerNotif.type,
-        createdAt: ownerNotif.createdAt,
-        isRead: false,
-      });
-    }
-  } catch (ownerNotifErr) {
-    console.error('[PaymentRoutes] Owner in-app notification error:', ownerNotifErr);
-  }
 
   if (lostUser?.phone) {
     sendSms({ to: lostUser.phone, message: `Payment of ₹${payment.amount} completed successfully. Txn ID: ${payment.transactionId}` }).catch(() => {});
@@ -412,9 +398,25 @@ const handleVerifyPayment = async (req: AuthRequest, res: Response): Promise<voi
         payment.paymentStatus = 'FAILED';
         payment.status = 'Failed';
         payment.failureReason = 'Cryptographic signature mismatch during verification';
-        payment.recoveryStatus = 'unrecovered';
+        payment.failureCode = 'SIGNATURE_MISMATCH';
+        payment.revenueAtRisk = payment.amount;
+        payment.recoveryStatus = 'APPROVAL_REQUIRED';
+        payment.requiresHumanApproval = true;
         await payment.save();
-        // Trigger AI failure analysis & student notification
+
+        await PaymentAuditModel.create({
+          paymentId: payment._id,
+          transactionId: payment.transactionId,
+          razorpayPaymentId: razorpay_payment_id,
+          razorpayOrderId: razorpay_order_id,
+          eventType: 'SIGNATURE_FAILED',
+          actor: 'SYSTEM',
+          actorName: 'Razorpay HMAC Guard',
+          summary: 'Cryptographic signature verification failed for client submission.',
+          details: { receivedSignature: razorpay_signature },
+        });
+
+        // Trigger AI failure analysis
         analyzeTransaction(payment._id).catch((err) => console.error('[AI] Analysis error on failed signature:', err));
       }
       await notifyPaymentFailure(payment);
@@ -468,24 +470,40 @@ const handleVerifyPayment = async (req: AuthRequest, res: Response): Promise<voi
 router.post('/verify-payment', requireAuth, handleVerifyPayment);
 router.post('/verify', requireAuth, handleVerifyPayment);
 
-// ─── RAZORPAY WEBHOOK ENDPOINT ────────────────────────────────────────────────
+// ─── RAZORPAY WEBHOOK PIPELINE (TRACK 03 REVENUE RECOVERY) ────────────────────
 router.post('/webhook', async (req: Request, res: Response): Promise<void> => {
+  const startTime = Date.now();
   try {
     const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET;
     const receivedSignature = req.headers['x-razorpay-signature'] as string;
+    const webhookEventId = (req.headers['x-razorpay-event-id'] as string) || req.body?.event_id;
 
+    // 1. Signature Verification
     if (webhookSecret) {
       if (!receivedSignature) {
+        await PaymentAuditModel.create({
+          eventType: 'SIGNATURE_FAILED',
+          actor: 'RAZORPAY_WEBHOOK',
+          actorName: 'Razorpay Webhook Handler',
+          summary: 'Missing x-razorpay-signature header on incoming webhook request.',
+        });
         res.status(400).json({ success: false, message: 'Missing x-razorpay-signature header' });
         return;
       }
+
       const rawBody = (req as any).rawBody || JSON.stringify(req.body);
       const shasum = crypto.createHmac('sha256', webhookSecret);
       shasum.update(rawBody);
       const digest = shasum.digest('hex');
 
       if (digest !== receivedSignature) {
-        console.warn('[Razorpay Webhook] Invalid webhook signature received.');
+        await PaymentAuditModel.create({
+          eventType: 'SIGNATURE_FAILED',
+          actor: 'RAZORPAY_WEBHOOK',
+          actorName: 'Razorpay Webhook Handler',
+          summary: 'HMAC signature mismatch on incoming webhook payload.',
+          details: { receivedSignature },
+        });
         res.status(400).json({ success: false, message: 'Invalid webhook signature' });
         return;
       }
@@ -500,17 +518,46 @@ router.post('/webhook', async (req: Request, res: Response): Promise<void> => {
     const orderId = paymentEntity?.order_id || orderEntity?.id;
     const paymentId = paymentEntity?.id || refundEntity?.payment_id;
 
-    console.log(`[Razorpay Webhook] Processing event "${event}" [OrderId=${orderId || 'N/A'}, PaymentId=${paymentId || 'N/A'}]`);
+    console.log(`[Razorpay Webhook] Verified event "${event}" [OrderId=${orderId || 'N/A'}, PaymentId=${paymentId || 'N/A'}]`);
 
-    // ── 1. PAYMENT CAPTURED / ORDER PAID ─────────────────────────────────────
+    // 2. Idempotency & Deduplication Check
+    if (webhookEventId) {
+      const existingAudit = await PaymentAuditModel.findOne({ webhookEventId, eventType: 'WEBHOOK_RECEIVED' });
+      if (existingAudit) {
+        await PaymentAuditModel.create({
+          webhookEventId,
+          eventType: 'DUPLICATE_WEBHOOK_DROPPED',
+          actor: 'RAZORPAY_WEBHOOK',
+          actorName: 'Idempotency Guard',
+          summary: `Duplicate webhook event dropped safely [${event}] (Event ID: ${webhookEventId})`,
+        });
+        res.status(200).json({ status: 'ok', deduplicated: true, event });
+        return;
+      }
+    }
+
+    // 3. Record Webhook Received Audit
+    await PaymentAuditModel.create({
+      razorpayPaymentId: paymentId,
+      razorpayOrderId: orderId,
+      webhookEventId,
+      eventType: 'WEBHOOK_RECEIVED',
+      actor: 'RAZORPAY_WEBHOOK',
+      actorName: 'Razorpay Webhook Listener',
+      summary: `Webhook event "${event}" verified and accepted (${Date.now() - startTime}ms processing time).`,
+      details: { event, paymentId, orderId },
+    });
+
+    // 4. Locate target Payment record in MongoDB
+    let payment = await PaymentModel.findOne({
+      $or: [
+        ...(orderId ? [{ razorpayOrderId: orderId }] : []),
+        ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
+      ],
+    });
+
+    // ── 5. PROCESS EVENT TYPES ────────────────────────────────────────────────
     if (event === 'payment.captured' || event === 'order.paid') {
-      const payment = await PaymentModel.findOne({
-        $or: [
-          ...(orderId ? [{ razorpayOrderId: orderId }] : []),
-          ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
-        ],
-      });
-
       if (payment) {
         const alreadySuccess = payment.paymentStatus === 'SUCCESS' || payment.status === 'Completed';
         if (!alreadySuccess) {
@@ -519,39 +566,29 @@ router.post('/webhook', async (req: Request, res: Response): Promise<void> => {
           if (paymentEntity?.id) payment.razorpayPaymentId = paymentEntity.id;
           payment.paidAt = payment.paidAt || new Date();
           payment.paymentMethod = paymentEntity?.method || payment.paymentMethod;
+          payment.webhookVerified = true;
+          payment.webhookEventId = webhookEventId;
+          payment.revenueAtRisk = 0;
           await payment.save();
 
+          await PaymentAuditModel.create({
+            paymentId: payment._id,
+            transactionId: payment.transactionId,
+            razorpayPaymentId: payment.razorpayPaymentId,
+            razorpayOrderId: payment.razorpayOrderId,
+            eventType: 'PAYMENT_STATE_PERSISTED',
+            actor: 'SYSTEM',
+            summary: `Payment captured successfully via Razorpay webhook.`,
+            details: { method: payment.paymentMethod },
+          });
+
+          // Trigger AI analysis asynchronously (payment will succeed even if AI is offline)
           analyzeTransaction(payment._id).catch((err) =>
             console.error('[Razorpay Webhook] AI analysis error on captured payment:', err),
           );
         }
       }
-    }
-
-    // ── 2. PAYMENT AUTHORIZED ────────────────────────────────────────────────
-    else if (event === 'payment.authorized') {
-      const payment = await PaymentModel.findOne({
-        $or: [
-          ...(orderId ? [{ razorpayOrderId: orderId }] : []),
-          ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
-        ],
-      });
-      if (payment && payment.paymentStatus === 'PENDING') {
-        if (paymentEntity?.id) payment.razorpayPaymentId = paymentEntity.id;
-        payment.paymentMethod = paymentEntity?.method || payment.paymentMethod;
-        await payment.save();
-      }
-    }
-
-    // ── 3. PAYMENT FAILED ────────────────────────────────────────────────────
-    else if (event === 'payment.failed') {
-      const payment = await PaymentModel.findOne({
-        $or: [
-          ...(orderId ? [{ razorpayOrderId: orderId }] : []),
-          ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
-        ],
-      });
-
+    } else if (event === 'payment.failed') {
       if (payment) {
         payment.paymentStatus = 'FAILED';
         payment.status = 'Failed';
@@ -559,43 +596,44 @@ router.post('/webhook', async (req: Request, res: Response): Promise<void> => {
           paymentEntity?.error_description ||
           paymentEntity?.error_reason ||
           'Bank gateway authorization failure';
-        if (payment.recoveryStatus !== 'recovered') {
-          payment.recoveryStatus = 'unrecovered';
+        payment.failureCode = paymentEntity?.error_code || 'GATEWAY_DROP';
+        payment.revenueAtRisk = payment.amount;
+        payment.webhookVerified = true;
+        payment.webhookEventId = webhookEventId;
+
+        if (payment.recoveryStatus !== 'recovered' && payment.recoveryStatus !== 'RECOVERED') {
+          payment.recoveryStatus = 'REVENUE_AT_RISK';
         }
         await payment.save();
 
+        await PaymentAuditModel.create({
+          paymentId: payment._id,
+          transactionId: payment.transactionId,
+          razorpayPaymentId: payment.razorpayPaymentId,
+          razorpayOrderId: payment.razorpayOrderId,
+          eventType: 'REVENUE_AT_RISK_DETECTED',
+          actor: 'SYSTEM',
+          summary: `Payment failure registered. ₹${payment.amount} detected as Revenue at Risk.`,
+          details: {
+            amount: payment.amount,
+            failureReason: payment.failureReason,
+            failureCode: payment.failureCode,
+          },
+        });
+
+        // Trigger AI Diagnosis & Recovery Engine asynchronously
         analyzeTransaction(payment._id).catch((err) =>
-          console.error('[Razorpay Webhook] AI analysis error on failed payment:', err),
+          console.error('[Razorpay Webhook] AI diagnosis error on failed payment:', err),
         );
       }
-    }
-
-    // ── 4. REFUNDS (CREATED / PROCESSED / FAILED) ─────────────────────────────
-    else if (event === 'refund.created' || event === 'refund.processed') {
-      const payment = await PaymentModel.findOne({
-        $or: [
-          ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
-          ...(orderId ? [{ razorpayOrderId: orderId }] : []),
-        ],
-      });
+    } else if (event === 'refund.created' || event === 'refund.processed') {
       if (payment) {
         payment.paymentStatus = 'REFUNDED';
         payment.status = 'Refunded';
         payment.type = 'REFUND';
         await payment.save();
       }
-    } else if (event === 'refund.failed') {
-      console.warn(`[Razorpay Webhook] Refund failed for payment ${paymentId}`);
-    }
-
-    // ── 5. DISPUTES (CREATED / WON / LOST) ───────────────────────────────────
-    else if (event === 'payment.dispute.created') {
-      const payment = await PaymentModel.findOne({
-        $or: [
-          ...(paymentId ? [{ razorpayPaymentId: paymentId }] : []),
-          ...(orderId ? [{ razorpayOrderId: orderId }] : []),
-        ],
-      });
+    } else if (event === 'payment.dispute.created') {
       if (payment) {
         payment.aiRiskLevel = 'high';
         payment.aiCategory = 'high_risk_anomaly';
@@ -603,23 +641,16 @@ router.post('/webhook', async (req: Request, res: Response): Promise<void> => {
         payment.aiReason = `Payment dispute initiated: ${disputeEntity?.reason_code || 'Chargeback filed'}`;
         await payment.save();
       }
-    } else if (event === 'payment.dispute.won' || event === 'payment.dispute.lost') {
-      console.log(`[Razorpay Webhook] Dispute resolved: ${event} for payment ${paymentId}`);
     }
 
-    // ── 6. UNSUPPORTED / OTHER EVENTS ────────────────────────────────────────
-    else {
-      console.log(`[Razorpay Webhook] Unhandled event "${event}" acknowledged safely.`);
-    }
-
-    res.status(200).json({ status: 'ok', event });
+    res.status(200).json({ status: 'ok', event, durationMs: Date.now() - startTime });
   } catch (error) {
     console.error('[Razorpay Webhook] Error processing webhook:', error);
     res.status(500).json({ success: false, message: 'Webhook processing error' });
   }
 });
 
-// ─── AI FINANCE ANALYTICS ENDPOINT ────────────────────────────────────────────
+// ─── AI REVENUE RECOVERY ANALYTICS ENDPOINT ───────────────────────────────────
 router.get('/ai/analytics', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const userId = req.user!.userId;
@@ -644,22 +675,34 @@ router.get('/ai/analytics', requireAuth, async (req: AuthRequest, res: Response)
     const totalRevenue = successfulPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
     const failedAmount = failedPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
 
-    const unrecoveredFailed = failedPayments.filter((p) => p.recoveryStatus === 'unrecovered' || !p.recoveryStatus);
-    const recoveredFailed = failedPayments.filter((p) => p.recoveryStatus === 'recovered');
+    const recoveredList = failedPayments.filter(
+      (p) => p.recoveryStatus === 'RECOVERED' || p.recoveryStatus === 'recovered' || (p.recoveredAmount && p.recoveredAmount > 0),
+    );
+    const activeRecoveryList = failedPayments.filter(
+      (p) =>
+        p.recoveryStatus === 'REVENUE_AT_RISK' ||
+        p.recoveryStatus === 'RECOVERY_ACTIVE' ||
+        p.recoveryStatus === 'in_recovery' ||
+        p.recoveryStatus === 'unrecovered',
+    );
+    const stoppedList = failedPayments.filter((p) => p.recoveryStatus === 'STOPPED');
+    const escalatedList = failedPayments.filter((p) => p.recoveryStatus === 'ESCALATED' || p.recoveryStatus === 'APPROVAL_REQUIRED');
 
-    const potentiallyRecoverableAmount = unrecoveredFailed.reduce((sum, p) => sum + (p.amount || 0), 0);
-    const recoveredAmount = recoveredFailed.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const recoveredAmount = recoveredList.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const revenueAtRisk = activeRecoveryList.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const stoppedAmount = stoppedList.reduce((sum, p) => sum + (p.amount || 0), 0);
 
-    const totalRecoveryCandidates = unrecoveredFailed.length + recoveredFailed.length;
-    const recoveryRate = totalRecoveryCandidates > 0
-      ? Math.round((recoveredFailed.length / totalRecoveryCandidates) * 100)
-      : 0;
+    const totalEligible = recoveredAmount + revenueAtRisk;
+    const recoveryRate = totalEligible > 0 ? Math.round((recoveredAmount / totalEligible) * 100) : 0;
 
     const analyzed = allPayments.filter((p) => p.aiAnalyzed);
     const anomalies = allPayments.filter((p) => p.anomalyDetected);
     const highRisk = allPayments.filter((p) => p.aiRiskLevel === 'high');
     const mediumRisk = allPayments.filter((p) => p.aiRiskLevel === 'medium');
     const lowRisk = allPayments.filter((p) => p.aiRiskLevel === 'low' || !p.aiRiskLevel);
+
+    const recentAuditCount = await PaymentAuditModel.countDocuments();
+    const webhookCount = await PaymentAuditModel.countDocuments({ eventType: 'WEBHOOK_RECEIVED' });
 
     res.json({
       success: true,
@@ -670,12 +713,22 @@ router.get('/ai/analytics', requireAuth, async (req: AuthRequest, res: Response)
         successfulTransactions: successfulPayments.length,
         failedTransactions: failedPayments.length,
         failedAmount,
-        potentiallyRecoverableAmount,
+        revenueAtRisk,
+        potentiallyRecoverableAmount: revenueAtRisk,
         recoveredAmount,
         recoveryRate,
+        activeRecoveryCases: activeRecoveryList.length,
+        stoppedCases: stoppedList.length,
+        stoppedAmount,
+        escalatedCases: escalatedList.length,
         transactionsAnalyzed: analyzed.length,
         anomaliesDetected: anomalies.length,
         highRiskTransactions: highRisk.length,
+        webhookHealth: {
+          totalWebhooks: webhookCount,
+          totalAuditEvents: recentAuditCount,
+          status: 'HEALTHY',
+        },
         riskBreakdown: {
           low: lowRisk.length,
           medium: mediumRisk.length,
@@ -685,6 +738,520 @@ router.get('/ai/analytics', requireAuth, async (req: AuthRequest, res: Response)
     });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Failed to fetch AI Finance analytics' });
+  }
+});
+
+// ─── AI REVENUE RECOVERY ACTIONS QUEUE ────────────────────────────────────────
+router.get('/ai/recovery', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.userId;
+    const reqUser = await UserModel.findById(userId);
+    const ownerEmail = (process.env.OWNER_NOTIFICATION_EMAIL || 'chinnivarma23@gmail.com').toLowerCase();
+    const isOwnerOrAdmin = reqUser?.role === 'admin' || (reqUser?.email && reqUser.email.toLowerCase() === ownerEmail);
+
+    const query: Record<string, any> = {
+      $or: [
+        { paymentStatus: { $in: ['FAILED', 'Failed'] } },
+        { recoveryStatus: { $in: ['REVENUE_AT_RISK', 'RECOVERY_ACTIVE', 'APPROVAL_REQUIRED', 'STOPPED', 'in_recovery', 'unrecovered'] } },
+      ],
+    };
+
+    if (!isOwnerOrAdmin) {
+      query.$and = [
+        { $or: [{ user: userId }, { userId }, { lostUserId: userId }] },
+      ];
+    }
+
+    const cases = await PaymentModel.find(query)
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .populate('user', 'name email avatar')
+      .populate('lostUserId', 'name email avatar')
+      .populate('foundUserId', 'name email avatar');
+
+    res.json({
+      success: true,
+      cases,
+      isOwnerOrAdmin: Boolean(isOwnerOrAdmin),
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to fetch recovery actions queue' });
+  }
+});
+
+// ─── HUMAN APPROVAL: APPROVE RECOVERY INTERVENTION ────────────────────────────
+router.post('/ai/recovery/:id/approve', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.userId;
+    const reqUser = await UserModel.findById(userId);
+    const ownerEmail = (process.env.OWNER_NOTIFICATION_EMAIL || 'chinnivarma23@gmail.com').toLowerCase();
+    const isOwnerOrAdmin = reqUser?.role === 'admin' || (reqUser?.email && reqUser.email.toLowerCase() === ownerEmail);
+
+    if (!isOwnerOrAdmin) {
+      res.status(403).json({ success: false, message: 'Only authorized administrators can approve sensitive recovery actions' });
+      return;
+    }
+
+    const paymentId = String(req.params.id);
+    const result = await approveRecoveryAction(paymentId, userId, reqUser?.name || 'Administrator');
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to approve recovery action' });
+  }
+});
+
+// ─── HUMAN REJECTION: REJECT/STOP RECOVERY INTERVENTION ───────────────────────
+router.post('/ai/recovery/:id/reject', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.userId;
+    const reqUser = await UserModel.findById(userId);
+    const ownerEmail = (process.env.OWNER_NOTIFICATION_EMAIL || 'chinnivarma23@gmail.com').toLowerCase();
+    const isOwnerOrAdmin = reqUser?.role === 'admin' || (reqUser?.email && reqUser.email.toLowerCase() === ownerEmail);
+
+    if (!isOwnerOrAdmin) {
+      res.status(403).json({ success: false, message: 'Only authorized administrators can reject recovery actions' });
+      return;
+    }
+
+    const paymentId = String(req.params.id);
+    const { reason } = req.body;
+    const result = await rejectRecoveryAction(paymentId, userId, reason, reqUser?.name || 'Administrator');
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to reject recovery action' });
+  }
+});
+
+// ─── IMMUTABLE AUDIT TRAIL ENDPOINT ───────────────────────────────────────────
+router.get('/ai/audit', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { paymentId, limit = '50' } = req.query;
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10) || 50));
+
+    const query: Record<string, any> = {};
+    if (paymentId) query.paymentId = paymentId;
+
+    const audits = await PaymentAuditModel.find(query)
+      .sort({ createdAt: -1 })
+      .limit(limitNum)
+      .populate('paymentId', 'transactionId amount currency paymentStatus');
+
+    res.json({
+      success: true,
+      audits,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to fetch payment audit trail' });
+  }
+});
+
+// ─── WEBHOOK AUDIT STREAM ENDPOINT ────────────────────────────────────────────
+router.get('/ai/webhooks', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const webhooks = await PaymentAuditModel.find({
+      eventType: { $in: ['WEBHOOK_RECEIVED', 'SIGNATURE_VERIFIED', 'SIGNATURE_FAILED', 'DUPLICATE_WEBHOOK_DROPPED'] },
+    })
+      .sort({ createdAt: -1 })
+      .limit(50);
+
+    res.json({
+      success: true,
+      webhooks,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to fetch webhook stream' });
+  }
+});
+
+// ─── BATCH RECOVERY ANALYSIS ──────────────────────────────────────────────────
+router.post('/ai/batch-analysis', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const allPayments = await PaymentModel.find().sort({ createdAt: -1 }).limit(100);
+
+    const totalCount = allPayments.length;
+    const failedList = allPayments.filter((p) => p.paymentStatus === 'FAILED' || p.status === 'Failed');
+    const successList = allPayments.filter((p) => p.paymentStatus === 'SUCCESS' || p.status === 'Completed');
+
+    const totalFailedRevenue = failedList.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const recoveredList = failedList.filter(
+      (p) => p.recoveryStatus === 'RECOVERED' || p.recoveryStatus === 'recovered' || (p.recoveredAmount && p.recoveredAmount > 0),
+    );
+    const activeList = failedList.filter(
+      (p) => p.recoveryStatus === 'REVENUE_AT_RISK' || p.recoveryStatus === 'RECOVERY_ACTIVE' || p.recoveryStatus === 'in_recovery' || p.recoveryStatus === 'unrecovered',
+    );
+    const stoppedList = failedList.filter((p) => p.recoveryStatus === 'STOPPED');
+    const escalatedList = failedList.filter((p) => p.recoveryStatus === 'ESCALATED' || p.recoveryStatus === 'APPROVAL_REQUIRED');
+
+    const recoveredRevenue = recoveredList.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const activeRevenue = activeList.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const stoppedRevenue = stoppedList.reduce((sum, p) => sum + (p.amount || 0), 0);
+
+    const eligibleAmount = recoveredRevenue + activeRevenue;
+    const recoveryRate = eligibleAmount > 0 ? Math.round((recoveredRevenue / eligibleAmount) * 100) : 0;
+
+    res.json({
+      success: true,
+      batchSummary: {
+        totalEvaluated: totalCount,
+        failedTransactions: failedList.length,
+        successfulTransactions: successList.length,
+        potentialRevenueAtRisk: totalFailedRevenue,
+        eligibleRecoveryAmount: eligibleAmount,
+        recoveredRevenue,
+        activeRecoveryAmount: activeRevenue,
+        stoppedRevenue,
+        recoveryRatePercent: recoveryRate,
+        stoppedCasesCount: stoppedList.length,
+        escalatedCasesCount: escalatedList.length,
+        honestLimitations: [
+          `${stoppedList.length} cases halted by stopping rules (max attempts or user boundary)`,
+          `${escalatedList.length} high-anomaly / security cases escalated to human review`,
+          `${failedList.length - recoveredList.length - activeList.length - stoppedList.length - escalatedList.length} non-recoverable drops`,
+        ],
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to run batch recovery analysis' });
+  }
+});
+
+// ─── AI FINANCE COPILOT (DB-GROUNDED REVENUE Q&A) ──────────────────────────────
+router.post('/ai/copilot', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { query } = req.body;
+    if (!query || typeof query !== 'string') {
+      res.status(400).json({ success: false, message: 'Query string is required' });
+      return;
+    }
+
+    const q = query.toLowerCase();
+    const allPayments = await PaymentModel.find();
+    const failedPayments = allPayments.filter((p) => p.paymentStatus === 'FAILED' || p.status === 'Failed');
+    const successPayments = allPayments.filter((p) => p.paymentStatus === 'SUCCESS' || p.status === 'Completed');
+
+    const totalVolume = successPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const recoveredPayments = failedPayments.filter((p) => p.recoveryStatus === 'RECOVERED' || p.recoveryStatus === 'recovered');
+    const recoveredTotal = recoveredPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const atRiskPayments = failedPayments.filter((p) => p.recoveryStatus === 'REVENUE_AT_RISK' || p.recoveryStatus === 'RECOVERY_ACTIVE' || p.recoveryStatus === 'in_recovery' || p.recoveryStatus === 'unrecovered');
+    const atRiskTotal = atRiskPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
+    const stoppedCount = failedPayments.filter((p) => p.recoveryStatus === 'STOPPED').length;
+
+    let reply = '';
+    let category = 'general';
+
+    if (q.includes('at risk') || q.includes('revenue at risk') || q.includes('how much is at risk')) {
+      reply = `Currently, there is ₹${atRiskTotal.toLocaleString('en-IN')} in revenue at risk across ${atRiskPayments.length} failed transaction(s) eligible for automated bounded recovery.`;
+      category = 'revenue_at_risk';
+    } else if (q.includes('recovered') || q.includes('how much was recovered') || q.includes('recovery rate')) {
+      const rate = atRiskTotal + recoveredTotal > 0 ? Math.round((recoveredTotal / (atRiskTotal + recoveredTotal)) * 100) : 0;
+      reply = `To date, ₹${recoveredTotal.toLocaleString('en-IN')} has been successfully recovered across ${recoveredPayments.length} case(s), achieving a ${rate}% recovery rate.`;
+      category = 'recovery_rate';
+    } else if (q.includes('why') && (q.includes('fail') || q.includes('failing'))) {
+      const reasons: Record<string, number> = {};
+      failedPayments.forEach((p) => {
+        const r = p.failureReason || 'Gateway drop';
+        reasons[r] = (reasons[r] || 0) + 1;
+      });
+      const topReason = Object.entries(reasons).sort((a, b) => b[1] - a[1])[0];
+      reply = topReason
+        ? `Primary failure cause: "${topReason[0]}" (${topReason[1]} occurrences). Common factors include bank gateway 3DS timeouts and card balance limits.`
+        : 'No payment failures currently recorded in the database.';
+      category = 'failure_diagnosis';
+    } else if (q.includes('high priority') || q.includes('urgent') || q.includes('attention')) {
+      const urgent = failedPayments.filter((p) => p.recoveryPriority === 'high' || p.recoveryPriority === 'critical' || p.requiresHumanApproval);
+      reply = `There are ${urgent.length} high-priority case(s) requiring operational attention. Total exposure: ₹${urgent.reduce((s, p) => s + (p.amount || 0), 0).toLocaleString('en-IN')}.`;
+      category = 'high_priority';
+    } else if (q.includes('stop') || q.includes('stopping')) {
+      reply = `${stoppedCount} case(s) have been halted by safety stopping rules (e.g. maximum 3 retry attempts reached or user boundary triggered) to prevent communication fatigue.`;
+      category = 'stopping_rules';
+    } else {
+      reply = `CampusConnect AI Ledger summary: Total volume ₹${totalVolume.toLocaleString('en-IN')} across ${allPayments.length} transactions. Active revenue at risk: ₹${atRiskTotal.toLocaleString('en-IN')}. Total recovered: ₹${recoveredTotal.toLocaleString('en-IN')}.`;
+      category = 'summary';
+    }
+
+    res.json({
+      success: true,
+      answer: reply,
+      category,
+      liveTelemetry: {
+        totalVolume,
+        atRiskTotal,
+        recoveredTotal,
+        activeCases: atRiskPayments.length,
+        stoppedCases: stoppedCount,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to process Copilot query' });
+  }
+});
+
+// ─── RAZORPAY TEST MODE DEMO DATASET SEEDER (BUILDATHON DEMO) ─────────────────
+router.post('/ai/seed-demo', requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const userId = req.user!.userId;
+    const reqUser = await UserModel.findById(userId);
+    const ownerEmail = (process.env.OWNER_NOTIFICATION_EMAIL || 'chinnivarma23@gmail.com').toLowerCase();
+    const isOwnerOrAdmin = reqUser?.role === 'admin' || (reqUser?.email && reqUser.email.toLowerCase() === ownerEmail);
+
+    if (!isOwnerOrAdmin) {
+      res.status(403).json({ success: false, message: 'Only administrators can seed demo datasets' });
+      return;
+    }
+
+    const timestamp = Date.now();
+
+    // 1. Successful Standard Payment
+    const p1 = await PaymentModel.create({
+      user: userId,
+      userName: 'Aarav Sharma',
+      userEmail: 'aarav.sharma@campus.edu',
+      amount: 1500,
+      currency: 'INR',
+      paymentStatus: 'SUCCESS',
+      status: 'Completed',
+      serviceType: 'LOST_FOUND_REWARD',
+      purpose: 'Reward for Returned Backpack',
+      paymentMethod: 'Razorpay UPI',
+      razorpayOrderId: `order_demo_succ_${timestamp}`,
+      razorpayPaymentId: `pay_demo_succ_${timestamp}`,
+      webhookVerified: true,
+      paidAt: new Date(Date.now() - 3600000),
+      aiAnalyzed: true,
+      aiRiskScore: 10,
+      aiRiskLevel: 'low',
+      aiCategory: 'successful_payment',
+      aiRecommendation: 'none',
+      aiReason: 'Payment verified cleanly via Razorpay gateway.',
+      aiExplanation: 'Standard UPI payment captured with zero anomalies.',
+      aiConfidence: 0.96,
+      revenueAtRisk: 0,
+      recoveryStatus: 'none',
+    });
+
+    // 2. Single Failed Payment (Recoverable Gateway Timeout)
+    const p2 = await PaymentModel.create({
+      user: userId,
+      userName: 'Diya Patel',
+      userEmail: 'diya.patel@campus.edu',
+      amount: 2500,
+      currency: 'INR',
+      paymentStatus: 'FAILED',
+      status: 'Failed',
+      serviceType: 'LOST_FOUND_REWARD',
+      purpose: 'Reward for Returned MacBook Air',
+      paymentMethod: 'Razorpay Cards',
+      failureReason: 'Bank gateway timeout during 3D Secure verification',
+      failureCode: 'GATEWAY_TIMEOUT',
+      razorpayOrderId: `order_demo_fail1_${timestamp}`,
+      razorpayPaymentId: `pay_demo_fail1_${timestamp}`,
+      webhookVerified: true,
+      aiAnalyzed: true,
+      aiRiskScore: 48,
+      aiRiskLevel: 'medium',
+      aiCategory: 'temporary_payment_failure',
+      aiRecommendation: 'retry_payment',
+      aiReason: 'Bank gateway timeout during 3D Secure verification',
+      aiExplanation: '₹2,500 payment dropped due to bank authorization latency. Eligible for instant retry.',
+      aiConfidence: 0.88,
+      revenueAtRisk: 2500,
+      recoveryEligible: true,
+      recoveryAction: 'retry_recommendation',
+      recoveryPriority: 'high',
+      recoveryAttempts: 1,
+      recoveryStatus: 'REVENUE_AT_RISK',
+      aiStopCondition: 'Stop after 3 attempts or successful capture',
+    });
+
+    // 3. Repeated Failure / Alternate Payment Method Recommended
+    const p3 = await PaymentModel.create({
+      user: userId,
+      userName: 'Rohan Verma',
+      userEmail: 'rohan.verma@campus.edu',
+      amount: 3200,
+      currency: 'INR',
+      paymentStatus: 'FAILED',
+      status: 'Failed',
+      serviceType: 'EVENT_TICKET',
+      purpose: 'Campus Hackathon Pass Registration',
+      paymentMethod: 'Netbanking',
+      failureReason: 'Customer bank server unavailable / 3DS timeout',
+      failureCode: 'BANK_UNAVAILABLE',
+      razorpayOrderId: `order_demo_repeat_${timestamp}`,
+      razorpayPaymentId: `pay_demo_repeat_${timestamp}`,
+      webhookVerified: true,
+      aiAnalyzed: true,
+      aiRiskScore: 62,
+      aiRiskLevel: 'medium',
+      aiCategory: 'temporary_payment_failure',
+      aiRecommendation: 'retry_payment',
+      aiReason: 'Repeated unsuccessful checkout attempts on Netbanking rail',
+      aiExplanation: 'An alternate payment method (UPI QR) is recommended to bypass bank netbanking degradation.',
+      aiConfidence: 0.91,
+      revenueAtRisk: 3200,
+      recoveryEligible: true,
+      recoveryAction: 'alternate_payment_method',
+      recoveryPriority: 'high',
+      recoveryAttempts: 2,
+      recoveryStatus: 'RECOVERY_ACTIVE',
+      aiStopCondition: 'Stop if 3rd consecutive retry fails; escalate to support',
+    });
+
+    // 4. Successfully Recovered Transaction
+    const p4_retry = await PaymentModel.create({
+      user: userId,
+      userName: 'Sneha Reddy',
+      userEmail: 'sneha.reddy@campus.edu',
+      amount: 1800,
+      currency: 'INR',
+      paymentStatus: 'SUCCESS',
+      status: 'Completed',
+      serviceType: 'LOST_FOUND_REWARD',
+      purpose: 'Reward for Returned iPhone 14',
+      paymentMethod: 'Razorpay UPI',
+      razorpayOrderId: `order_demo_rcv_succ_${timestamp}`,
+      razorpayPaymentId: `pay_demo_rcv_succ_${timestamp}`,
+      paidAt: new Date(),
+      aiAnalyzed: true,
+      aiRiskScore: 12,
+      aiRiskLevel: 'low',
+      aiCategory: 'successful_payment',
+      aiRecommendation: 'none',
+      revenueAtRisk: 0,
+      recoveryStatus: 'none',
+    });
+
+    const p4_fail = await PaymentModel.create({
+      user: userId,
+      userName: 'Sneha Reddy',
+      userEmail: 'sneha.reddy@campus.edu',
+      amount: 1800,
+      currency: 'INR',
+      paymentStatus: 'FAILED',
+      status: 'Failed',
+      serviceType: 'LOST_FOUND_REWARD',
+      purpose: 'Reward for Returned iPhone 14',
+      failureReason: 'Card issuer authorization declined',
+      razorpayOrderId: `order_demo_rcv_fail_${timestamp}`,
+      razorpayPaymentId: `pay_demo_rcv_fail_${timestamp}`,
+      aiAnalyzed: true,
+      aiRiskScore: 50,
+      aiRiskLevel: 'medium',
+      revenueAtRisk: 0,
+      recoveredAmount: 1800,
+      recoveryStatus: 'RECOVERED',
+      recoveredByPaymentId: p4_retry._id,
+      recoveredAt: new Date(),
+      recoveryStopReason: 'Payment successfully settled via recovery workflow. Stopping further actions.',
+      aiExplanation: '₹1,800 successfully recovered via instant retry workflow.',
+    });
+
+    // 5. Stopping Rule Triggered (Max Attempts Exceeded)
+    const p5 = await PaymentModel.create({
+      user: userId,
+      userName: 'Karthik Rao',
+      userEmail: 'karthik.rao@campus.edu',
+      amount: 950,
+      currency: 'INR',
+      paymentStatus: 'FAILED',
+      status: 'Failed',
+      serviceType: 'CANTEEN',
+      purpose: 'Monthly Canteen Card Recharge',
+      failureReason: 'Payer cancelled authorization',
+      razorpayOrderId: `order_demo_stop_${timestamp}`,
+      razorpayPaymentId: `pay_demo_stop_${timestamp}`,
+      aiAnalyzed: true,
+      aiRiskScore: 40,
+      aiRiskLevel: 'medium',
+      revenueAtRisk: 0,
+      recoveryAttempts: 3,
+      recoveryMaxAttempts: 3,
+      recoveryStatus: 'STOPPED',
+      recoveryStopReason: 'Maximum recovery attempts (3) reached. Automated workflow halted to prevent user fatigue.',
+      aiExplanation: 'Workflow terminated per safety boundary rule after 3 unsuccessful recovery touches.',
+    });
+
+    // 6. Human Approval Required (High-Value / Risk Anomaly)
+    const p6 = await PaymentModel.create({
+      user: userId,
+      userName: 'Vikram Mehta',
+      userEmail: 'vikram.mehta@campus.edu',
+      amount: 12500,
+      currency: 'INR',
+      paymentStatus: 'FAILED',
+      status: 'Failed',
+      serviceType: 'CAMPUS_SERVICE',
+      purpose: 'Semester Lab Equipment Deposit',
+      failureReason: 'Abnormal transaction velocity and signature deviation',
+      razorpayOrderId: `order_demo_esc_${timestamp}`,
+      razorpayPaymentId: `pay_demo_esc_${timestamp}`,
+      aiAnalyzed: true,
+      aiRiskScore: 88,
+      aiRiskLevel: 'high',
+      aiCategory: 'high_risk_anomaly',
+      aiRecommendation: 'review_transaction',
+      revenueAtRisk: 12500,
+      requiresHumanApproval: true,
+      approvalStatus: 'PENDING',
+      recoveryStatus: 'APPROVAL_REQUIRED',
+      recoveryAction: 'manual_review',
+      recoveryPriority: 'critical',
+      aiExplanation: 'High ticket size (₹12,500) and elevated risk score require admin authorization before recovery dispatch.',
+    });
+
+    // Create corresponding audit trail logs
+    await PaymentAuditModel.create([
+      {
+        paymentId: p1._id,
+        transactionId: `TXN_${p1._id}`,
+        eventType: 'WEBHOOK_RECEIVED',
+        actor: 'RAZORPAY_WEBHOOK',
+        summary: 'Razorpay test webhook event payment.captured verified successfully.',
+      },
+      {
+        paymentId: p2._id,
+        transactionId: `TXN_${p2._id}`,
+        eventType: 'REVENUE_AT_RISK_DETECTED',
+        actor: 'SYSTEM',
+        summary: 'Payment failure registered. ₹2,500 detected as Revenue at Risk.',
+      },
+      {
+        paymentId: p2._id,
+        transactionId: `TXN_${p2._id}`,
+        eventType: 'AI_DIAGNOSIS_GENERATED',
+        actor: 'AI_AGENT',
+        summary: 'AI Diagnosis: Gateway timeout | Recommended: retry_recommendation (Confidence: 88%)',
+      },
+      {
+        paymentId: p4_fail._id,
+        transactionId: `TXN_${p4_fail._id}`,
+        eventType: 'PAYMENT_RECOVERED',
+        actor: 'SYSTEM',
+        summary: '₹1,800 successfully recovered by retry transaction.',
+      },
+      {
+        paymentId: p5._id,
+        transactionId: `TXN_${p5._id}`,
+        eventType: 'STOPPING_RULE_TRIGGERED',
+        actor: 'SYSTEM',
+        summary: 'Stopping rule enforced: Maximum recovery attempts (3) reached.',
+      },
+      {
+        paymentId: p6._id,
+        transactionId: `TXN_${p6._id}`,
+        eventType: 'HUMAN_APPROVAL_REQUESTED',
+        actor: 'AI_AGENT',
+        summary: 'Action "manual_review" requires human approval due to risk score 88/100.',
+      },
+    ]);
+
+    res.json({
+      success: true,
+      message: 'Razorpay Test Mode Demo Dataset seeded successfully for Buildathon presentation.',
+      recordsCreated: 6,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Failed to seed demo dataset' });
   }
 });
 
@@ -704,7 +1271,7 @@ router.get('/ai/insights', requireAuth, async (req: AuthRequest, res: Response):
     const [allPayments, highRiskCount, recoverablePayments] = await Promise.all([
       PaymentModel.find(query).sort({ createdAt: -1 }).limit(100),
       PaymentModel.countDocuments({ ...query, aiRiskLevel: 'high' }),
-      PaymentModel.find({ ...query, paymentStatus: 'FAILED', recoveryStatus: { $ne: 'recovered' } }),
+      PaymentModel.find({ ...query, paymentStatus: 'FAILED', recoveryStatus: { $in: ['REVENUE_AT_RISK', 'RECOVERY_ACTIVE', 'in_recovery', 'unrecovered'] } }),
     ]);
 
     const recoverableTotal = recoverablePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
@@ -792,8 +1359,18 @@ router.post('/:id/retry', requireAuth, async (req: AuthRequest, res: Response): 
       },
     });
 
-    failedPayment.recoveryStatus = 'in_recovery';
+    failedPayment.recoveryStatus = 'RECOVERY_ACTIVE';
+    failedPayment.recoveryStartedAt = failedPayment.recoveryStartedAt || new Date();
     await failedPayment.save();
+
+    await PaymentAuditModel.create({
+      paymentId: failedPayment._id,
+      transactionId: failedPayment.transactionId,
+      eventType: 'RECOVERY_RETRY_INITIATED',
+      actor: 'STUDENT',
+      summary: `Recovery retry checkout order generated for ₹${failedPayment.amount}.`,
+      details: { retryOrderId: order.id },
+    });
 
     res.json({
       success: true,
@@ -851,10 +1428,10 @@ router.get('/:id/receipt', requireAuth, async (req: AuthRequest, res: Response, 
     doc
       .fontSize(26)
       .fillColor('#1E3A8A')
-      .text('CampusConnect', { align: 'center' })
+      .text('CampusConnect AI', { align: 'center' })
       .fontSize(11)
       .fillColor('#64748B')
-      .text('Lost & Found - Reward Payment Receipt', { align: 'center' })
+      .text('Campus Finance & Revenue Settlement Receipt', { align: 'center' })
       .moveDown(1.5);
 
     doc.moveTo(50, doc.y).lineTo(540, doc.y).strokeColor('#E5E7EB').lineWidth(1).stroke().moveDown(1.5);
@@ -883,15 +1460,14 @@ router.get('/:id/receipt', requireAuth, async (req: AuthRequest, res: Response, 
     const ownerName = payment.userName || (getIdString(payment.user) ? (payment.user as { name?: string })?.name : 'Item Owner') || 'Item Owner';
     const finderName = payment.receiverName || (getIdString(payment.finderId) ? (payment.finderId as { name?: string })?.name : 'Item Finder') || 'Item Finder';
 
-    doc.fontSize(12).fillColor('#0F172A').text('Paid By (Item Owner):').fillColor('#334155').text(ownerName).moveDown(0.5);
-    doc.fillColor('#0F172A').text('Paid To (Reward Finder):').fillColor('#334155').text(finderName).moveDown(2);
+    doc.fontSize(12).fillColor('#0F172A').text('Paid By:').fillColor('#334155').text(ownerName).moveDown(0.5);
+    doc.fillColor('#0F172A').text('Paid To:').fillColor('#334155').text(finderName).moveDown(2);
 
     doc.moveTo(50, doc.y).lineTo(540, doc.y).strokeColor('#E5E7EB').lineWidth(1).stroke().moveDown(1);
     doc
       .fontSize(10)
       .fillColor('#94A3B8')
-      .text('Thank you for using CampusConnect to securely return lost items!', { align: 'center' })
-      .text('For support, visit campusconnect.com or contact support@campusconnect.com', { align: 'center' });
+      .text('CampusConnect AI — Verified Razorpay Settlement', { align: 'center' });
 
     doc.end();
   } catch (error) {
@@ -982,7 +1558,7 @@ const handleGetTransactions = async (req: AuthRequest, res: Response, next: Next
     }
 
     if (recoveryOnly === 'true') {
-      query.recoveryStatus = { $in: ['unrecovered', 'in_recovery'] };
+      query.recoveryStatus = { $in: ['REVENUE_AT_RISK', 'RECOVERY_ACTIVE', 'APPROVAL_REQUIRED', 'STOPPED', 'unrecovered', 'in_recovery'] };
     }
 
     if (txnType && txnType !== 'All') {

@@ -8,6 +8,7 @@ import { foundItemsApi, aiApi } from '../lib/api';
 import PageTransition from '../components/PageTransition';
 import ImageUploader from '../components/ImageUploader';
 import LocationPickerInput from '../components/LocationPickerInput';
+import { FoundItemAnimatedVisual } from '../components/animations/MotionComponents';
 
 const CATEGORIES = ['Electronics', 'Wallets', 'Keys', 'IDs/Documents', 'Clothing', 'Books', 'Accessories', 'Other'];
 const CONDITIONS = ['Excellent', 'Good', 'Fair', 'Poor'];
@@ -239,13 +240,23 @@ export default function ReportFoundItemPage() {
           </div>
         </div>
 
-        <div className="space-y-1">
-          <h1 className="text-2xl font-black tracking-tight" style={{ color: 'var(--dash-text-primary)' }}>
-            {isEdit ? 'Edit Found Item Report' : 'Report a Found Item'}
-          </h1>
-          <p className="text-xs" style={{ color: 'var(--dash-text-secondary)' }}>
-            Help someone find what they've lost. Provide clear photos and accurate location info.
-          </p>
+        <div className="glass-hero-banner relative p-6 sm:p-8 rounded-3xl border border-emerald-500/20 shadow-xl overflow-hidden">
+          <div className="relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="space-y-1.5 max-w-xl">
+              <span className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wider text-white bg-gradient-to-r from-emerald-500 to-teal-600 shadow-xs">
+                Found Item Report
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 dark:text-white">
+                {isEdit ? 'Edit Found Item Report' : 'Report a Found Item'}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 font-medium">
+                Help someone find what they've lost. Provide clear photos and accurate location info to expedite matching.
+              </p>
+            </div>
+            <div className="hidden sm:block shrink-0">
+              <FoundItemAnimatedVisual size="sm" />
+            </div>
+          </div>
         </div>
 
         {/* Form Container */}

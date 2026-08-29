@@ -286,6 +286,7 @@ export type RewardType = {
 };
 
 export type AIRiskLevel = 'low' | 'medium' | 'high';
+export type RecoveryPriority = 'low' | 'medium' | 'high' | 'critical';
 
 export type PaymentType = {
   _id: string;
@@ -311,11 +312,16 @@ export type PaymentType = {
   type?: 'PAYMENT' | 'REWARD' | 'REFUND' | 'ESCROW';
   serviceType?: string;
   failureReason?: string;
+  failureCode?: string;
   purpose?: string;
   date?: string;
   time?: string;
   receiptUrl?: string;
   paidAt?: string;
+
+  // Webhook Integrity
+  webhookEventId?: string;
+  webhookVerified?: boolean;
 
   // AI Finance Intelligence
   aiAnalyzed?: boolean;
@@ -324,10 +330,46 @@ export type PaymentType = {
   aiCategory?: string;
   aiRecommendation?: string;
   aiReason?: string;
+  aiSummary?: string;
+  aiConfidence?: number;
+  aiStopCondition?: string;
+  aiExplanation?: string;
   anomalyDetected?: boolean;
-  recoveryStatus?: 'none' | 'unrecovered' | 'in_recovery' | 'recovered';
+
+  // AI Revenue Recovery Lifecycle
+  revenueAtRisk?: number;
+  recoveryEligible?: boolean;
+  recoveryReason?: string;
+  recoveryAction?: string;
+  recoveryPriority?: RecoveryPriority;
+  recoveryAttempts?: number;
+  recoveryMaxAttempts?: number;
+  recoveryStopReason?: string;
+  recoveryStatus?:
+    | 'none'
+    | 'NOT_ELIGIBLE'
+    | 'REVENUE_AT_RISK'
+    | 'ANALYZING'
+    | 'RECOMMENDATION_READY'
+    | 'APPROVAL_REQUIRED'
+    | 'RECOVERY_ACTIVE'
+    | 'RECOVERED'
+    | 'FAILED'
+    | 'STOPPED'
+    | 'ESCALATED'
+    | 'unrecovered'
+    | 'in_recovery'
+    | 'recovered';
+  recoveredAmount?: number;
   recoveredByPaymentId?: any;
   recoveredAt?: string;
+
+  // Human in the loop
+  requiresHumanApproval?: boolean;
+  approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
+  approvedBy?: any;
+  approvedAt?: string;
+  rejectedReason?: string;
 
   createdAt: string;
   updatedAt?: string;
@@ -339,12 +381,22 @@ export type AIFinanceAnalyticsType = {
   successfulTransactions: number;
   failedTransactions: number;
   failedAmount: number;
+  revenueAtRisk: number;
   potentiallyRecoverableAmount: number;
   recoveredAmount: number;
   recoveryRate: number;
+  activeRecoveryCases?: number;
+  stoppedCases?: number;
+  stoppedAmount?: number;
+  escalatedCases?: number;
   transactionsAnalyzed: number;
   anomaliesDetected: number;
   highRiskTransactions: number;
+  webhookHealth?: {
+    totalWebhooks: number;
+    totalAuditEvents: number;
+    status: 'HEALTHY' | 'DEGRADED';
+  };
   riskBreakdown: {
     low: number;
     medium: number;
@@ -360,6 +412,36 @@ export type AIInsightType = {
   impact: 'high' | 'critical' | 'positive';
   metric: string;
   actionText?: string;
+};
+
+export type PaymentAuditType = {
+  _id: string;
+  paymentId?: PaymentType | string;
+  transactionId?: string;
+  razorpayPaymentId?: string;
+  razorpayOrderId?: string;
+  webhookEventId?: string;
+  eventType: string;
+  actor: 'SYSTEM' | 'AI_AGENT' | 'HUMAN_ADMIN' | 'RAZORPAY_WEBHOOK' | 'STUDENT';
+  actorName?: string;
+  summary: string;
+  details?: Record<string, any>;
+  createdAt: string;
+};
+
+export type BatchAnalysisSummaryType = {
+  totalEvaluated: number;
+  failedTransactions: number;
+  successfulTransactions: number;
+  potentialRevenueAtRisk: number;
+  eligibleRecoveryAmount: number;
+  recoveredRevenue: number;
+  activeRecoveryAmount: number;
+  stoppedRevenue: number;
+  recoveryRatePercent: number;
+  stoppedCasesCount: number;
+  escalatedCasesCount: number;
+  honestLimitations: string[];
 };
 
 export const api = axios.create({
@@ -545,6 +627,33 @@ export const financeAiApi = {
       previousPaymentId: string;
       matchId?: string;
     }>(`/payments/${id}/retry`),
+  getRecoveryQueue: () =>
+    api.get<{ success: boolean; cases: PaymentType[]; isOwnerOrAdmin: boolean }>('/payments/ai/recovery'),
+  approveRecovery: (id: string) =>
+    api.post<{ success: boolean; message: string; payment?: PaymentType }>(`/payments/ai/recovery/${id}/approve`),
+  rejectRecovery: (id: string, reason?: string) =>
+    api.post<{ success: boolean; message: string; payment?: PaymentType }>(`/payments/ai/recovery/${id}/reject`, { reason }),
+  getAuditTrail: (params?: { paymentId?: string; limit?: number }) =>
+    api.get<{ success: boolean; audits: PaymentAuditType[] }>('/payments/ai/audit', { params }),
+  getWebhooks: () =>
+    api.get<{ success: boolean; webhooks: PaymentAuditType[] }>('/payments/ai/webhooks'),
+  runBatchAnalysis: () =>
+    api.post<{ success: boolean; batchSummary: BatchAnalysisSummaryType }>('/payments/ai/batch-analysis'),
+  askCopilot: (query: string) =>
+    api.post<{
+      success: boolean;
+      answer: string;
+      category: string;
+      liveTelemetry?: {
+        totalVolume: number;
+        atRiskTotal: number;
+        recoveredTotal: number;
+        activeCases: number;
+        stoppedCases: number;
+      };
+    }>('/payments/ai/copilot', { query }),
+  seedDemo: () =>
+    api.post<{ success: boolean; message: string; recordsCreated: number }>('/payments/ai/seed-demo'),
 };
 
 export type PostType = {

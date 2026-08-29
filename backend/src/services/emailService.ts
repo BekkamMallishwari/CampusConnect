@@ -550,3 +550,46 @@ export const sendNewMessageEmail = async (data: NewMessageEmailData): Promise<vo
     emailWrapper(body),
   );
 };
+
+// 12. HUMAN APPROVAL REQUIRED EMAIL (TRACK 03 REVENUE RECOVERY)
+export interface HumanApprovalEmailData {
+  recipientEmail: string;
+  adminName: string;
+  transactionRef: string;
+  amount: number;
+  diagnosis: string;
+  recommendedAction: string;
+  riskScore: number;
+  riskReason: string;
+  currentStatus: string;
+}
+
+export const sendHumanApprovalRequiredEmail = async (data: HumanApprovalEmailData): Promise<void> => {
+  const body = `
+    <p style="margin:0 0 6px;font-size:13px;color:#f59e0b;text-transform:uppercase;letter-spacing:2px;font-weight:700;">Human Approval Required</p>
+    <h1 style="margin:0 0 16px;font-size:22px;font-weight:700;color:#f1f5f9;line-height:1.3;">
+      🛡️ AI Revenue Recovery Action Review
+    </h1>
+    <p style="margin:0 0 16px;font-size:14px;color:#cbd5e1;line-height:1.6;">
+      An AI Revenue Recovery action requires your manual review before execution.
+    </p>
+    <div style="background:#1e293b;border-radius:12px;padding:20px;margin-bottom:24px;border-left:4px solid #f59e0b;">
+      <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;"><strong>Payment Ref:</strong> <span style="font-family:monospace;color:#f1f5f9;">${data.transactionRef}</span></p>
+      <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;"><strong>Amount:</strong> <span style="color:#10b981;font-weight:700;">₹${data.amount}</span></p>
+      <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;"><strong>AI Diagnosis:</strong> <span style="color:#f1f5f9;">${data.diagnosis}</span></p>
+      <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;"><strong>Recommended Action:</strong> <span style="color:#38bdf8;font-weight:700;">${data.recommendedAction}</span></p>
+      <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;"><strong>Risk Score:</strong> <span style="color:#f43f5e;font-weight:700;">${data.riskScore}/100</span></p>
+      <p style="margin:0 0 8px;font-size:13px;color:#94a3b8;"><strong>Recovery Reason:</strong> <span style="color:#e2e8f0;">${data.riskReason}</span></p>
+      <p style="margin:0;font-size:13px;color:#94a3b8;"><strong>Current Status:</strong> <span style="background:#451a03;color:#fbbf24;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:700;">${data.currentStatus}</span></p>
+    </div>
+    <p style="margin:0 0 20px;font-size:13px;color:#94a3b8;line-height:1.6;">
+      This notification is an alert only. The recovery action will NOT execute until an authorized administrator logs into CampusConnect and explicitly approves or rejects it.
+    </p>
+    ${ctaButton(`${APP_URL()}/finance-ai`, 'Open Recovery Action Center')}
+  `;
+  await safeSendEmail(
+    data.recipientEmail,
+    `🛡️ Action Required: AI Revenue Recovery Review for ₹${data.amount}`,
+    emailWrapper(body),
+  );
+};

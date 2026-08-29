@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
+import { motion } from 'framer-motion';
 import { Bell, CheckCheck, MessageSquare, Sparkles, CreditCard, ArrowRight } from 'lucide-react';
 import { notificationsApi, type NotificationType } from '../lib/api';
 import { getSocket } from '../lib/socket';
 import PageTransition from '../components/PageTransition';
-import EmptyState from '../components/ui/EmptyState';
 import { groupNotifications, type NotificationGroup } from '../lib/notifications';
+import {
+  StaggerContainer,
+  StaggerItem,
+  AnimatedNumber,
+  EmptyStateIllustration,
+} from '../components/animations/MotionComponents';
 
 function GroupedNotificationCard({
   group,
@@ -28,15 +34,13 @@ function GroupedNotificationCard({
         : latest.message;
 
   return (
-    <div
-      className={`glass-panel relative overflow-hidden p-4 sm:p-5 transition-all duration-200 hover:shadow-lg ${
+    <motion.div
+      whileHover={{ y: -2 }}
+      className={`glass-panel relative overflow-hidden p-4 sm:p-5 transition-shadow duration-200 hover:shadow-lg rounded-2xl border ${
         isUnread
-          ? 'border-indigo-500/30'
-          : ''
+          ? 'border-indigo-500/40 bg-indigo-50/20 dark:bg-indigo-950/20'
+          : 'border-slate-200/60 dark:border-slate-800'
       }`}
-      style={{
-        background: isUnread ? 'rgba(99,102,241,0.06)' : 'var(--glass-bg)',
-      }}
     >
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="flex min-w-0 items-start gap-3.5">
@@ -54,10 +58,10 @@ function GroupedNotificationCard({
           </div>
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="truncate text-sm font-extrabold" style={{ color: 'var(--dash-text-primary)' }}>{primaryLabel}</h3>
-              {isUnread && <span className="h-2.5 w-2.5 rounded-full bg-indigo-500 animate-pulse" />}
+              <h3 className="truncate text-sm font-extrabold text-slate-900 dark:text-slate-100">{primaryLabel}</h3>
+              {isUnread && <span className="h-2 w-2 rounded-full bg-indigo-500 animate-ping" />}
               {group.count > 1 && (
-                <span className="rounded-full px-2 py-0.5 text-[10px] font-black" style={{ background: 'rgba(99,102,241,0.1)', color: 'var(--dash-accent)' }}>
+                <span className="rounded-full px-2 py-0.5 text-[10px] font-black bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
                   +{group.count}
                 </span>
               )}
@@ -67,21 +71,21 @@ function GroupedNotificationCard({
                 </span>
               )}
             </div>
-            <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--dash-text-secondary)' }}>{secondaryLabel}</p>
-            <p className="text-[11px]" style={{ color: 'var(--dash-text-muted)' }}>
+            <p className="text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300">{secondaryLabel}</p>
+            <p className="text-[11px] text-slate-400 font-mono">
               {new Date(latest.createdAt).toLocaleString()}
             </p>
           </div>
         </div>
 
         <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-start gap-2 shrink-0 pt-2 sm:pt-0">
-          <span className="rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider border" style={{ borderColor: 'var(--glass-border)', color: 'var(--dash-accent)', background: 'rgba(99,102,241,0.08)' }}>
+          <span className="rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 bg-indigo-500/10">
             {latest.type}
           </span>
           <div className="flex items-center gap-2">
             <Link
               to={latest.relatedId ? `/${latest.type === 'Chat' ? 'messages' : 'matches'}/${latest.relatedId}` : '/notifications'}
-              className="dash-btn-primary py-1.5 px-3.5 text-xs font-bold shadow-xs"
+              className="dash-btn-primary py-1.5 px-3.5 text-xs font-bold shadow-xs inline-flex items-center gap-1"
             >
               <span>Open</span> <ArrowRight size={12} />
             </Link>
@@ -98,7 +102,7 @@ function GroupedNotificationCard({
           </div>
         </div>
       </div>
-    </div>
+    </motion.div>
   );
 }
 
@@ -127,11 +131,11 @@ export default function NotificationsPage() {
     const handleNewNotification = (newNotif: NotificationType) => {
       setNotifications((prev) => [newNotif, ...prev]);
       toast.custom(() => (
-        <div className="glass-panel flex items-center gap-3 p-4 shadow-xl border border-indigo-500/30">
+        <div className="glass-panel flex items-center gap-3 p-4 shadow-xl border border-indigo-500/30 rounded-2xl">
           <Sparkles className="text-indigo-500" size={18} />
           <div>
-            <p className="text-xs font-bold" style={{ color: 'var(--dash-text-primary)' }}>{newNotif.title}</p>
-            <p className="text-[11px]" style={{ color: 'var(--dash-text-secondary)' }}>{newNotif.message}</p>
+            <p className="text-xs font-bold text-slate-900 dark:text-slate-100">{newNotif.title}</p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">{newNotif.message}</p>
           </div>
         </div>
       ));
@@ -183,69 +187,105 @@ export default function NotificationsPage() {
   );
 
   return (
-    <PageTransition className="space-y-6 py-2 pb-24">
+    <PageTransition className="space-y-6 py-2 pb-24 max-w-7xl mx-auto">
       {/* 1. Hero Glass Banner */}
-      <div className="glass-hero-banner relative p-6 sm:p-8">
+      <div className="glass-hero-banner relative p-6 sm:p-8 lg:p-10 rounded-3xl border border-indigo-500/20 shadow-xl overflow-hidden">
         <div className="relative z-10 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-white shadow-xs" style={{ background: 'linear-gradient(135deg, #6366f1, #8b5cf6)' }}>
+          <div className="space-y-2 max-w-2xl">
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.4 }}
+              className="flex items-center gap-2"
+            >
+              <span className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-black uppercase tracking-wider text-white bg-gradient-to-r from-blue-600 to-indigo-600 shadow-xs">
                 <Bell size={12} /> Notification Center
               </span>
-            </div>
-            <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight" style={{ color: 'var(--dash-text-primary)' }}>
-              Notifications & Alerts {unreadCount > 0 && `(${unreadCount} Unread)`}
-            </h1>
-            <p className="max-w-2xl text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--dash-text-secondary)' }}>
+            </motion.div>
+
+            <motion.h1
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, delay: 0.1 }}
+              className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-slate-900 dark:text-white"
+            >
+              Notifications &amp; Alerts{' '}
+              {unreadCount > 0 && (
+                <span className="text-indigo-600 dark:text-indigo-400">
+                  (<AnimatedNumber value={unreadCount} /> Unread)
+                </span>
+              )}
+            </motion.h1>
+
+            <motion.p
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.5, delay: 0.2 }}
+              className="text-xs sm:text-sm leading-relaxed text-slate-600 dark:text-slate-300 font-medium"
+            >
               Live updates on item matches, incoming chat messages, verification status changes, and reward milestones.
-            </p>
+            </motion.p>
           </div>
 
           {unreadCount > 0 && (
-            <button
+            <motion.button
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.98 }}
               onClick={handleMarkAllRead}
-              className="dash-btn-secondary shrink-0 py-2.5 px-4 text-xs font-bold"
+              className="dash-btn-primary shrink-0 py-2.5 px-4 text-xs font-bold inline-flex items-center gap-1.5 shadow-md"
             >
-              <CheckCheck size={14} /> Mark all read
-            </button>
+              <CheckCheck size={14} />
+              <span>Mark all as read</span>
+            </motion.button>
           )}
         </div>
       </div>
 
       {/* 2. Filter Pills */}
-      <div className="flex flex-wrap gap-2">
-        {['All', 'Match', 'Chat', 'Reward', 'Payment', 'System'].map((type) => (
-          <button
-            key={type}
-            onClick={() => setFilterType(type)}
-            className={`glass-tab-pill px-4 py-2 text-xs font-bold ${filterType === type ? 'active' : ''}`}
-          >
-            {type}
-          </button>
-        ))}
+      <div className="flex flex-wrap gap-2 pb-2">
+        {['All', 'Match', 'Chat', 'Payment', 'Reward', 'Item'].map((type) => {
+          const isSelected = filterType === type;
+          return (
+            <button
+              key={type}
+              onClick={() => setFilterType(type)}
+              className={`rounded-xl px-4 py-2 text-xs font-bold transition-all ${
+                isSelected
+                  ? 'bg-indigo-600 text-white shadow-xs scale-102'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
+              }`}
+            >
+              {type}
+            </button>
+          );
+        })}
       </div>
 
       {/* 3. Notifications List */}
       {loading ? (
-        <div className="flex min-h-[240px] items-center justify-center">
-          <div className="h-8 w-8 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
-        </div>
-      ) : filtered.length === 0 ? (
-        <EmptyState
-          title="No notifications"
-          description={filterType === 'All' ? 'You are completely caught up!' : `No ${filterType} notifications found.`}
-          icon={Bell}
-        />
-      ) : (
         <div className="space-y-3">
-          {filtered.map((group) => (
-            <GroupedNotificationCard
-              key={group.key}
-              group={group}
-              onMarkRead={handleMarkGroupRead}
-            />
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="glass-panel animate-pulse p-6 rounded-2xl h-24 bg-slate-100 dark:bg-slate-800" />
           ))}
         </div>
+      ) : filtered.length === 0 ? (
+        <div className="glass-panel p-12 text-center rounded-3xl space-y-3">
+          <EmptyStateIllustration type="notification" />
+          <p className="text-sm font-extrabold text-slate-900 dark:text-slate-100">All caught up!</p>
+          <p className="text-xs text-slate-400 max-w-md mx-auto">
+            You do not have any {filterType !== 'All' ? filterType.toLowerCase() : ''} notifications right now.
+          </p>
+        </div>
+      ) : (
+        <StaggerContainer staggerDelay={0.05} className="space-y-3">
+          {filtered.map((group) => (
+            <StaggerItem key={group.key}>
+              <GroupedNotificationCard group={group} onMarkRead={handleMarkGroupRead} />
+            </StaggerItem>
+          ))}
+        </StaggerContainer>
       )}
     </PageTransition>
   );

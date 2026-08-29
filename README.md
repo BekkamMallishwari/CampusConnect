@@ -1,160 +1,162 @@
-# 🎓 CampusConnect AI — Autonomous Campus Finance & Operations
+# 🎓 CampusConnect AI — Autonomous Revenue Recovery & Campus Finance Operations
 
-> **Razorpay AI Builder Internship 2026 Open Track Project**  
-> An intelligent campus escrow, reward settlement, and autonomous financial operations platform combining **Razorpay Payments** with **Autonomous AI Finance Agents**.
+> **Official Entry for Razorpay AI Builder Internship Buildathon 2026**
+> **Primary Track:** `TRACK 03 — AI REVENUE RECOVERY`
+> Live Application: [https://campusconnect-app-eight.vercel.app/](https://campusconnect-app-eight.vercel.app/)
+> Repository: [https://github.com/BekkamMallishwari/CampusConnect.git](https://github.com/BekkamMallishwari/CampusConnect.git)
 
-[![Live App](https://img.shields.io/badge/Live%20App-Vercel-blue?style=flat-square)](https://campusconnect-app-eight.vercel.app)
-[![Backend Status](https://img.shields.io/badge/API-Render-green?style=flat-square)](https://campusconnect-app-eight.vercel.app)
-[![Razorpay Track](https://img.shields.io/badge/Track-Razorpay%20AI%20Builder%202026-blueviolet?style=flat-square)](#)
-
----
-
-## 📌 Problem
-
-Campus micro-transactions (lost & found rewards, event ticketing, peer escrows, canteen/services) frequently encounter:
-1. **High Abandonment & Drop-offs:** Transient bank timeouts or 3DS drops leave students confused without clear recovery guidance.
-2. **Opaque Settlement Failures:** Campus admins lack real-time visibility into why transactions fail or which failed funds are recoverable.
-3. **Escrow Vulnerabilities:** Peer-to-peer exchanges risk fraudulent claims, signature manipulation, or rapid velocity attacks.
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-blue?style=for-the-badge&logo=vercel)](https://campusconnect-app-eight.vercel.app)
+[![Track 03](https://img.shields.io/badge/Razorpay%20AI%20Buildathon-Track%2003%20AI%20Revenue%20Recovery-orange?style=for-the-badge&logo=razorpay)](https://campusconnect-app-eight.vercel.app/finance-ai)
+[![HMAC SHA-256](https://img.shields.io/badge/Webhooks-HMAC%20SHA--256%20Verified-emerald?style=for-the-badge&logo=security)](https://campusconnect-app-eight.vercel.app/finance-ai)
+[![License: MIT](https://img.shields.io/badge/License-MIT-purple?style=for-the-badge)](LICENSE)
 
 ---
 
-## 💡 Solution: CampusConnect AI
+## 📌 Executive Pitch & Product Story
 
-CampusConnect AI introduces an **Autonomous Campus Finance Agent** running alongside **Razorpay Payments**:
-- **Real-Time Payment Intelligence:** Every transaction is analyzed server-side for statistical baselines, anomaly patterns, and velocity spikes.
-- **Payment Failure Diagnostics:** When a payment is interrupted, the AI agent classifies the failure reason and issues actionable, 1-click recovery recommendations.
-- **Automated Revenue Recovery:** Tracks recoverable amounts, provides frictionless retries, and automatically links recovered settlements in the ledger.
-- **AI Finance Center:** A dedicated dashboard for financial telemetry, real-time anomaly feeds, and AI-driven insights.
+In higher education campus ecosystems, micro-payments—such as lost & found reward settlements, lab deposits, canteen cards, and event registrations—suffer from high abandonment and silent failures:
+1. **Silent Revenue Loss:** Transient 3DS drops, bank server timeouts, and card network throttling leave transactions unrecovered.
+2. **Fatigue & Over-Retrying:** Without intelligent stopping rules, automated retries spam users and trigger bank fraud flags.
+3. **Black Box Interventions:** Administrators lack cryptographic audit trails showing who authorized recovery interventions and why.
+
+**CampusConnect AI** transforms standard Razorpay payment events into an **Autonomous Revenue Recovery & Campus Finance Operations Engine**:
+- **Detects Revenue at Risk** directly from Razorpay webhooks and gateway failure codes in real-time.
+- **Diagnoses Root Causes** (3DS timeouts, card network degradation, balance constraints, velocity spikes).
+- **Determines Bounded Interventions** (instant retry tokens, alternate payment methods, human-in-the-loop approvals).
+- **Enforces Safety & Stopping Rules** (maximum retry limits, time-based expiration, immediate settlement halting, security escalation).
+- **Provides Compliant Audit Trails** logging all webhook deliveries, signature verifications, AI diagnoses, and human actions immutably.
+- **Measures Actual Recovered Revenue** tracking baseline recovery rates and preventing false positive claims.
 
 ---
 
-## ⚡ Core Architecture & Workflow
+## 🏗️ Architecture & Recovery Workflow
 
+```mermaid
+flowchart TD
+    A[Student / Payer Checkout] -->|Razorpay Gateway| B[Payment Failure / Drop Event]
+    B -->|Webhook POST /api/payments/webhook| C[HMAC SHA-256 Signature Verification]
+    C -->|Verified & Idempotent| D[Payment Persistence & State Machine]
+    D -->|Async Safety Decoupled| E[AI Failure Diagnostics Engine]
+
+    subgraph AI Telemetry & Risk Diagnosis
+        E -->|Analyze Root Cause| F{Failure Category}
+        F -->|Gateway Timeout / Network| G1[Recovery Action: Instant Retry Token]
+        F -->|Insufficient Funds / Card Drop| G2[Recovery Action: Alternate Rail UPI/Card]
+        F -->|High Value / Anomaly| G3[Human-in-the-Loop Approval Gateway]
+    end
+
+    subgraph Bounded Execution & Stopping Rules
+        G1 --> H{Stopping Rule Check}
+        G2 --> H
+        G3 -->|Admin Approved| H
+        H -->|Attempts >= Max Limit| I1[HALT WORKFLOW: State = STOPPED]
+        H -->|Time Expired / User Settled| I2[HALT WORKFLOW: State = RECOVERED]
+        H -->|Within Bounds| J[Dispatch Recovery Notification / Link]
+    end
+
+    J -->|User Executes Recovery| K[Razorpay Recovery Checkout]
+    K -->|Payment Success / Webhook| L[Mark Payment Recovered]
+    L --> M[Update Ledger: recoveryStatus = RECOVERED]
+    M --> N[Immutable Audit Trail & Recovery Metrics]
 ```
-Student / Campus Member
-       ↓
-Initiates Reward Escrow / Campus Service Payment (Razorpay)
-       ↓
-Backend Cryptographic Signature Verification (`/api/payments/verify`, `/api/payments/webhook`)
-       ↓
-Transaction Persistence in MongoDB (`Payment` Model with AI Risk & Recovery Fields)
-       ↓
-Autonomous AI Finance Agent (`aiFinanceAgentService.ts`)
-  ├── Statistical & Behavioral Anomaly Detection (Velocity, Ticket Spike, Off-Hours)
-  ├── Payment Failure Intelligence (Classification, Recovery Likelihood)
-  └── Structured JSON Intelligence Synthesis (Risk Score 0-100, Recommendation)
-       ↓
-Controlled Action Engine (`financeActionEngine.ts`)
-  ├── Real-time In-App & Socket.IO Alerts (Student & Admin)
-  ├── Revenue Recovery Tracking (`recoveryStatus: 'recovered'`)
-  └── Admin Review Queue Flagging
-       ↓
-AI Finance Center (`/finance-ai`)
-  ├── Live Metrics: Settled Revenue, Recoverable Revenue, Recovered Revenue, Recovery Rate %
-  ├── Autonomous Insights Feed (derived strictly from active database records)
-  ├── Anomaly & Risk Ledger (Filter by Risk, Status, Anomalies, Recoveries)
-  └── AI Transaction Diagnostic Inspector Modal
-```
+
+Detailed technical documentation: [docs/ARCHITECTURE.md](file:///Users/mallishwari/CampusConnect/docs/ARCHITECTURE.md) and [docs/DEMO_GUIDE.md](file:///Users/mallishwari/CampusConnect/docs/DEMO_GUIDE.md).
 
 ---
 
-## 🧠 AI Finance Agent Intelligence Schema
+## 🎯 5-Minute Buildathon Evaluator Guide
 
-The AI Finance Agent produces structured JSON intelligence for every payment lifecycle event:
+### Step 1: Open AI Finance Center
+1. Navigate to `/finance-ai` in your browser.
+2. Observe the top telemetry banner:
+   - **Revenue at Risk:** Total amount currently in failed state and eligible for recovery.
+   - **Revenue Recovered:** Measured recovered revenue linked to successful retries.
+   - **Stopping Rules:** Count and volume of cases stopped by safety limits.
+   - **Webhook Health:** Total HMAC SHA-256 verified webhook events.
 
-```json
-{
-  "riskLevel": "low",
-  "riskScore": 12,
-  "category": "successful_payment",
-  "anomalyDetected": false,
-  "recommendation": "none",
-  "action": "notify_success",
-  "reason": "Payment verified successfully via Razorpay gateway. Standard security criteria satisfied.",
-  "recoveryStatus": "none",
-  "detectedPatterns": []
+### Step 2: Observe the 8-Step Autonomous Pipeline
+- Review the interactive visual flow:
+  `Payment → Webhook → Verify → Diagnose → Decide → Approve → Recover → Audit`
+
+### Step 3: Inspect AI Case Explainability
+1. In the **Recovery Action Center** tab, click **`Inspect`** on any transaction card.
+2. Observe complete reasoning:
+   - Failure root-cause diagnosis (e.g. 3DS timeout, bank gateway delay).
+   - Exact revenue at risk.
+   - AI recommendation & risk confidence score.
+   - Human approval requirement indicator.
+   - Assigned stopping rule condition.
+
+### Step 4: Human-in-the-Loop Governance
+1. Notice any case flagged as **`APPROVAL_REQUIRED`** (High Value / Risk Anomaly).
+2. Human admin verifies details and clicks **`Approve Action`** (or Reject). Sensitive transactions are **never** auto-approved.
+
+### Step 5: Webhook Stream & Immutable Audit Trail
+1. Click the **`Razorpay Webhook Stream`** tab: inspect verified webhook event IDs, HMAC validation badges, and deduplication records.
+2. Click the **`Immutable Audit Trail`** tab: review the tamper-evident chronological timeline of every decision.
+
+### Step 6: Batch Evaluation
+1. Click **`Batch Evaluation`** to run an on-demand real-time metric analysis across all live records.
+
+---
+
+## 🛡️ Stopping Rules & Safety Guardrails
+
+To prevent spam, abuse, and regulatory violations, CampusConnect AI implements 4 deterministic stopping rules:
+
+| Stopping Rule | Trigger Condition | System Action | Audit Log Event |
+|---|---|---|---|
+| **Max Retry Limit** | `recoveryAttempts >= 3` | Halts automated recovery, transitions state to `STOPPED` | `STOPPING_RULE_TRIGGERED` |
+| **Immediate Settlement** | New successful payment linked | Terminates active workflow, transitions state to `RECOVERED` | `PAYMENT_RECOVERED` |
+| **Time Expiration** | 72 hours without payer engagement | Halts active pursuit, marks case as `STOPPED` | `STOPPING_RULE_TRIGGERED` |
+| **Security Escalation** | Risk Score >= 80 or Signature Tampering | Halts automation, requires human approval (`APPROVAL_REQUIRED`) | `ACTION_DISPATCHED` |
+
+---
+
+## 🔒 Razorpay Webhook & Cryptographic Verification
+
+Incoming webhooks from Razorpay are verified before any state transitions:
+
+```ts
+const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET || process.env.RAZORPAY_KEY_SECRET;
+const expectedSignature = crypto
+  .createHmac('sha256', webhookSecret)
+  .update(rawBody)
+  .digest('hex');
+
+if (expectedSignature !== req.headers['x-razorpay-signature']) {
+  // Reject tampered request & log security audit
+  await PaymentAuditModel.create({ eventType: 'SIGNATURE_FAILED' });
+  return res.status(400).json({ success: false, message: 'Invalid signature' });
 }
 ```
 
-For an interrupted payment:
-```json
-{
-  "riskLevel": "medium",
-  "riskScore": 52,
-  "category": "temporary_payment_failure",
-  "anomalyDetected": false,
-  "recommendation": "retry_payment",
-  "action": "notify_student",
-  "reason": "Payment failed due to temporary gateway or bank authorization timeout. The transaction is safely recoverable.",
-  "recoveryStatus": "unrecovered",
-  "detectedPatterns": []
-}
-```
+**Idempotency:** Webhook event IDs are stored in MongoDB. Duplicate deliveries are safely acknowledged with `200 OK` without triggering duplicate recovery workflows.
 
-For anomalous / high-risk activity:
-```json
-{
-  "riskLevel": "high",
-  "riskScore": 88,
-  "category": "high_risk_anomaly",
-  "anomalyDetected": true,
-  "recommendation": "review_transaction",
-  "action": "notify_admin",
-  "reason": "Security Alert: Cryptographic signature mismatch detected during verification.",
-  "recoveryStatus": "unrecovered",
-  "detectedPatterns": [
-    "Security Alert: Cryptographic signature mismatch detected during verification"
-  ]
-}
+---
+
+## 🧪 Comprehensive QA Test Suites
+
+The repository includes automated test suites validating all Track 03 capabilities:
+
+```bash
+# Run Track 03 AI Revenue Recovery QA Suite (32 tests)
+npm run qa:recovery --prefix backend
+
+# Run AI Finance Diagnostics QA Suite
+npm run qa:finance --prefix backend
 ```
 
 ---
 
-## 🛡️ Risk & Anomaly Detection Layer
+## 🚀 Local Installation & Setup
 
-1. **Failure Velocity Storms:** Flags users with $\ge 3$ checkout failures in $< 60$ minutes.
-2. **Abnormal Ticket Size:** Identifies transactions $> 3.5\times$ the student's historical baseline.
-3. **Off-Hours High Value:** Detects anomalous high-ticket payments initiated during unusual nocturnal hours (1:00 AM – 5:00 AM IST).
-4. **Signature Tampering:** Immediately detects and isolates cryptographic payload tampering.
+### Prerequisites
+- Node.js >= 18.0.0
+- MongoDB instance (Local or Atlas)
+- Razorpay Test Mode API Keys (`RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`)
 
-> **Security Principle:** Deterministic backend rules make all security-critical decisions. AI provides classification, diagnostics, explainability, and recovery workflows without autonomous fund manipulation.
-
----
-
-## 📊 AI Finance Center Features
-
-- **Real-Time Financial Telemetry:**
-  - Total Settled Revenue (₹)
-  - Revenue Recovery Rate (%)
-  - Recoverable Revenue (₹)
-  - Anomaly & High-Risk Counts
-- **Autonomous AI Insights Feed:** Dynamic insight cards summarizing operational health, pending recoveries, and anomaly alerts.
-- **Interactive AI Diagnostic Inspector:** Modal drawer with risk meters, plain-English explanations, gateway IDs, and 1-click retry.
-- **Real-Time Synchronization:** Socket.IO updates the dashboard live as payments settle or recover.
-
----
-
-## 🛠️ Tech Stack
-
-### Frontend
-- **Framework:** React 19 + TypeScript + Vite
-- **Styling:** Tailwind CSS + Custom Design System
-- **State & Real-time:** Socket.IO Client, React Router, Lucide Icons, Framer Motion
-- **Hosting:** Vercel
-
-### Backend
-- **Runtime:** Node.js + Express + TypeScript
-- **Database:** MongoDB Atlas (Mongoose ODM)
-- **Payment Gateway:** Razorpay SDK (Orders, Verification, Webhooks)
-- **AI Intelligence:** OpenAI GPT-4o-mini + Statistical Anomaly Engine
-- **Communications:** Resend (Email), Socket.IO (Real-time events), SMS alerts
-- **Hosting:** Render
-
----
-
-## 🚀 Local Setup & Installation
-
-### 1. Clone the repository
+### 1. Clone Repository
 ```bash
 git clone https://github.com/BekkamMallishwari/CampusConnect.git
 cd CampusConnect
@@ -164,8 +166,7 @@ cd CampusConnect
 ```bash
 cd backend
 npm install
-cp .env.example .env
-# Fill in MONGO_URI, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, etc.
+npm run build
 npm run dev
 ```
 
@@ -173,39 +174,15 @@ npm run dev
 ```bash
 cd ../frontend
 npm install
-cp .env.example .env
+npm run build
 npm run dev
 ```
 
----
-
-## 🧪 Automated Verification Test Suites
-
-CampusConnect AI includes comprehensive automated QA suites:
-
-```bash
-# Run AI Finance Intelligence & Recovery QA Suite (22 test assertions)
-npx ts-node src/scripts/qa_finance_ai_verification.ts
-
-# Run Persistent Transaction History QA Suite (31 test assertions)
-npx ts-node src/scripts/qa_transactions_verification.ts
-
-# Run Lost & Found Module QA Suite (26 test assertions)
-npx ts-node src/scripts/qa_lost_found_verification.ts
-```
+Visit `http://localhost:5173/finance-ai` to access the AI Revenue Recovery Center.
 
 ---
 
-## 🔒 Security & Compliance
+## 📄 License & Buildathon Rights
 
-- **Zero Client Trust:** All Razorpay payment signatures are cryptographically verified on the backend with HMAC SHA-256.
-- **Server-Side Secret Isolation:** Secret keys (`RAZORPAY_KEY_SECRET`, `OPENAI_API_KEY`, `JWT_SECRET`) are never exposed to the client.
-- **Role-Based Authorization:** Students can only inspect their own transactions; administrators have master ledger access.
-- **Data Integrity:** All financial metrics and insights are derived exclusively from active MongoDB database records.
-
----
-
-## 👥 Authors & Acknowledgements
-
-Developed for the **Razorpay AI Builder Internship 2026 Open Track**.
-Built by **Bekkam Mallishwari** (`bekkammallishwari1209@gmail.com`).
+Built for the **Razorpay AI Builder Internship Buildathon 2026 (Track 03: AI Revenue Recovery)**.
+Licensed under the [MIT License](LICENSE).
