@@ -7,18 +7,11 @@ import { cloudinary, configureCloudinary, extractCloudinaryPublicId } from '../c
 
 const isCloudinaryConfigured = () => configureCloudinary();
 
-const LOCAL_UPLOAD_ROOT = path.resolve(process.cwd(), 'uploads');
-const LOCAL_LOST_FOUND_ROOT = path.join(LOCAL_UPLOAD_ROOT, 'lost-found');
-
 const sanitizeFileName = (value: string) =>
   value
     .replace(/\.[^.]+$/, '')
     .replace(/[^a-zA-Z0-9_-]+/g, '_')
     .replace(/^_+|_+$/g, '') || 'image';
-
-const ensureLocalDir = async () => {
-  await fs.mkdir(LOCAL_LOST_FOUND_ROOT, { recursive: true });
-};
 
 const uploadBufferToCloudinary = (buffer: Buffer, originalname: string): Promise<{ imageUrl: string; imagePublicId: string }> => {
   return new Promise((resolve, reject) => {
@@ -52,42 +45,20 @@ const uploadBufferToCloudinary = (buffer: Buffer, originalname: string): Promise
   });
 };
 
-const saveBufferLocally = async (
-  req: Request,
-  buffer: Buffer,
-  originalname: string,
-): Promise<{ imageUrl: string; imagePublicId: string }> => {
-  await ensureLocalDir();
-  const ext = path.extname(originalname).toLowerCase() || '.jpg';
-  const fileName = `${Date.now()}_${randomUUID().slice(0, 8)}_${sanitizeFileName(originalname)}${ext}`;
-  const relativePath = path.join('lost-found', fileName).replace(/\\/g, '/');
-  const absolutePath = path.join(LOCAL_UPLOAD_ROOT, relativePath);
-
-  await fs.writeFile(absolutePath, buffer);
-
-  const baseUrl = `${req.protocol}://${req.get('host')}`;
-  const imageUrl = `${baseUrl}/uploads/${relativePath}`;
-  const imagePublicId = `local:${relativePath}`;
-  console.log(`[LostFoundImage] Local save: file="${originalname}", publicId="${imagePublicId}", url="${imageUrl}"`);
-  return {
-    imageUrl,
-    imagePublicId,
-  };
-};
-
 export const storeLostFoundImage = async (
   req: Request,
   file: Express.Multer.File,
 ): Promise<{ imageUrl: string; imagePublicId: string }> => {
-  if (isCloudinaryConfigured()) {
-    try {
-      return await uploadBufferToCloudinary(file.buffer, file.originalname);
-    } catch (err) {
-      console.error('[LostFoundImage] Cloudinary error, falling back to local storage:', err);
-      return saveBufferLocally(req, file.buffer, file.originalname);
-    }
+  if (!isCloudinaryConfigured()) {
+    throw new Error('Cloudinary is not configured. Image upload failed.');
   }
-  return saveBufferLocally(req, file.buffer, file.originalname);
+  
+  try {
+    return await uploadBufferToCloudinary(file.buffer, file.originalname);
+  } catch (err: any) {
+    console.error('[LostFoundImage] Cloudinary error:', err);
+    throw new Error('Failed to upload image to Cloudinary: ' + (err.message || 'Unknown error'));
+  }
 };
 
 export const storeLostFoundImages = async (
@@ -101,12 +72,7 @@ export const deleteStoredLostFoundImage = async (identifierOrUrl: string): Promi
   if (!identifierOrUrl) return;
 
   if (identifierOrUrl.startsWith('local:')) {
-    const relativePath = identifierOrUrl.slice('local:'.length);
-    try {
-      await fs.unlink(path.join(LOCAL_UPLOAD_ROOT, relativePath));
-    } catch {
-      // Ignore local delete errors.
-    }
+    // Ignore local deletes if they still exist from before
     return;
   }
 

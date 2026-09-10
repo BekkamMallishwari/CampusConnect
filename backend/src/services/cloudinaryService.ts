@@ -42,21 +42,10 @@ export const uploadBufferToCloudinary = async (
   const uniquePublicId = `item_${Date.now()}_${randomUUID().slice(0, 8)}_${sanitizeFileName(filename)}`;
   const folder = options.folder || 'campusconnect/lost-found';
   const resourceType = options.resourceType || 'image';
-  const localExtension = options.localExtension || '.jpg';
   const config = getCloudinaryConfig();
 
   if (!config) {
-    console.warn(`[Cloudinary:Warn] Credentials missing. Saving file "${filename}" locally to uploads folder...`);
-    const uploadsDir = path.resolve(process.cwd(), 'uploads', 'lost-found');
-    await fs.mkdir(uploadsDir, { recursive: true });
-    const localFileName = `${uniquePublicId}${localExtension}`;
-    const localFilePath = path.join(uploadsDir, localFileName);
-    await fs.writeFile(localFilePath, buffer);
-
-    const baseUrl = req ? `${req.protocol}://${req.get('host')}` : 'http://localhost:5001';
-    const localUrl = `${baseUrl}/uploads/lost-found/${localFileName}`;
-    console.log(`[Cloudinary:LocalFallback] Uploaded "${filename}" → ${localUrl}`);
-    return localUrl;
+    throw new Error('Cloudinary is not configured. Image upload failed.');
   }
 
   return new Promise((resolve, reject) => {
