@@ -10,10 +10,12 @@ import { sendPushNotification } from '../services/pushNotificationService';
 import { upload, uploadBufferToCloudinary } from '../services/cloudinaryService';
 import passport from 'passport';
 import { OAuth2Client } from 'google-auth-library';
+import appleSignin from 'apple-signin-auth';
 
 const router = Router();
 const googleClientId = process.env.GOOGLE_CLIENT_ID?.trim();
 const googleClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim();
+const appleClientId = process.env.APPLE_CLIENT_ID?.trim();
 const isGoogleOAuthConfigured =
   !!googleClientId &&
   !!googleClientSecret &&
@@ -309,37 +311,10 @@ router.get('/google/callback', (req: Request, res: Response, next: NextFunction)
 });
 
 // POST /api/auth/google
-router.post('/google', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-  try {
-    console.log('[Google Login] POST /google - body:', JSON.stringify({ ...req.body }));
-    const { googleId, email, name, avatar } = req.body;
-    if (!googleId || !email) {
-      res.status(400).json({ message: 'Google ID and email are required' });
-      return;
-    }
-    let user = await UserModel.findOne({ $or: [{ googleId }, { email }] });
-    if (user) {
-      console.log('[Google Login] Existing user found:', email);
-      if (!user.googleId) {
-        user.googleId = googleId;
-        if (!user.avatar && avatar) user.avatar = avatar;
-        await user.save();
-      }
-    } else {
-      console.log('[Google Login] Creating new user:', email);
-      user = await UserModel.create({ name, email, googleId, avatar, isEmailVerified: true });
-    }
-    if (user.isBlocked) {
-      res.status(403).json({ message: 'Your account has been blocked.' });
-      return;
-    }
-    const token = createToken(user);
-    console.log('[Google Login] JWT generated for:', user._id.toString());
-    res.json({ message: 'Google login successful', token, user: serializeUser(user) });
-  } catch (error) {
-    console.error('[Google Login] Error:', error);
-    next(error);
-  }
+router.post('/google', (_req: Request, res: Response): void => {
+  res.status(410).json({
+    message: 'Unverified Google login is disabled. Use POST /api/auth/google/verify-token with a Google ID token or GET /api/auth/google for OAuth redirect.',
+  });
 });
 
 // POST /api/auth/google/verify-token
@@ -445,20 +420,65 @@ router.post('/google/verify-token', async (req: Request, res: Response, next: Ne
 // POST /api/auth/apple
 router.post('/apple', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const { appleId, email, name } = req.body;
-    if (!appleId) {
-      res.status(400).json({ message: 'Apple ID is required' });
+    if (!appleClientId) {
+      res.status(503).json({
+        message: 'Apple Sign-In is not configured on the backend. Please configure APPLE_CLIENT_ID.',
+      });
       return;
     }
-    let user = await UserModel.findOne({ $or: [{ appleId }, ...(email ? [{ email }] : [])] });
+
+    const identityToken = req.body?.identityToken || req.body?.idToken;
+    if (typeof identityToken !== 'string' || !identityToken.trim()) {
+      res.status(400).json({ message: 'Apple identity token is required' });
+      return;
+    }
+
+    let payload: { sub?: string; email?: string; email_verified?: boolean | string };
+    try {
+      payload = await appleSignin.verifyIdToken(identityToken.trim(), {
+        audience: appleClientId,
+        ignoreExpiration: false,
+      });
+    } catch (verifyErr) {
+      console.error('[Apple Verify-Token] Verification failed:', verifyErr instanceof Error ? verifyErr.message : verifyErr);
+      res.status(401).json({ message: 'Invalid or expired Apple identity token' });
+      return;
+    }
+
+    const appleId = payload?.sub;
+    const email = typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : undefined;
+    const isEmailVerified = payload?.email_verified === true || payload?.email_verified === 'true';
+
+    if (!appleId) {
+      res.status(401).json({ message: 'Invalid Apple token: missing subject claim' });
+      return;
+    }
+
+    let user = await UserModel.findOne({
+      $or: [{ appleId }, ...(email && isEmailVerified ? [{ email }] : [])],
+    });
     if (user) {
+      let modified = false;
       if (!user.appleId) {
         user.appleId = appleId;
+        modified = true;
+      }
+      if (!user.isEmailVerified && isEmailVerified) {
+        user.isEmailVerified = true;
+        modified = true;
+      }
+      if (modified) {
         await user.save();
       }
     } else {
+      const displayName = typeof req.body?.name === 'string' && req.body.name.trim() ? req.body.name.trim() : 'Apple User';
       const userEmail = email || `${appleId}@apple.campusconnect.app`;
-      user = await UserModel.create({ name: name || 'Apple User', email: userEmail, appleId, isEmailVerified: true });
+      user = await UserModel.create({
+        name: displayName,
+        email: userEmail,
+        appleId,
+        isEmailVerified,
+      });
     }
     if (user.isBlocked) {
       res.status(403).json({ message: 'Your account has been blocked.' });
