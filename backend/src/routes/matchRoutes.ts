@@ -637,8 +637,8 @@ router.post('/:id/rate', requireAuth, async (req: AuthRequest, res: Response, ne
   try {
     const userId = req.user!.userId;
     const { rating, feedback } = req.body;
-    if (!rating || rating < 1 || rating > 5) {
-      res.status(400).json({ message: 'Rating must be between 1 and 5 stars.' });
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ message: 'Rating must be an integer between 1 and 5.' });
       return;
     }
 
@@ -655,6 +655,11 @@ router.post('/:id/rate', requireAuth, async (req: AuthRequest, res: Response, ne
       return;
     }
 
+    if (match.matchStatus !== 'Completed') {
+      res.status(400).json({ message: 'Match must be completed before submitting a rating.' });
+      return;
+    }
+
     const revieweeId = isOwner ? match.foundUserId : match.lostUserId;
     const role = isOwner ? 'owner' : 'finder';
 
@@ -665,7 +670,7 @@ router.post('/:id/rate', requireAuth, async (req: AuthRequest, res: Response, ne
     }
     await match.save();
 
-    await ReviewModel.findOneAndUpdate(
+    const reviewResult = await ReviewModel.findOneAndUpdate(
       { matchId: match._id, reviewerId: userId },
       {
         matchId: match._id,
@@ -675,12 +680,15 @@ router.post('/:id/rate', requireAuth, async (req: AuthRequest, res: Response, ne
         feedback: feedback || '',
         role,
       },
-      { upsert: true, new: true },
+      { upsert: true, new: true, includeResultMetadata: true },
     );
 
-    await UserModel.findByIdAndUpdate(revieweeId, {
-      $inc: { reputation: rating * 5, points: rating * 2 },
-    });
+    const isNewReview = !reviewResult.lastErrorObject?.updatedExisting;
+    if (isNewReview) {
+      await UserModel.findByIdAndUpdate(revieweeId, {
+        $inc: { reputation: rating * 5, points: rating * 2 },
+      });
+    }
 
     res.json({ message: 'Rating submitted successfully!', match });
   } catch (error) {
