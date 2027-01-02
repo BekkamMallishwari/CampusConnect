@@ -1,10 +1,13 @@
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router, Response, NextFunction } from 'express';
 import { Resend } from 'resend';
+import { z } from 'zod';
+import { requireAdmin, AuthRequest } from '../middleware/authMiddleware';
 
 const router = Router();
+const emailSchema = z.email().trim();
 
 // POST /api/test-email
-router.post('/', async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+router.post('/', requireAdmin, async (req: AuthRequest, res: Response, _next: NextFunction): Promise<void> => {
   if (process.env.NODE_ENV !== 'production') {
     res.json({
       success: true,
@@ -20,11 +23,12 @@ router.post('/', async (req: Request, res: Response, next: NextFunction): Promis
     return;
   }
 
-  const { to } = req.body;
-  if (!to) {
-    res.status(400).json({ error: "Missing 'to' field in the request body." });
+  const parsedTo = emailSchema.safeParse(req.body?.to);
+  if (!parsedTo.success) {
+    res.status(400).json({ error: "A valid 'to' email address is required in the request body." });
     return;
   }
+  const to = parsedTo.data;
 
   try {
     const resend = new Resend(apiKey);
