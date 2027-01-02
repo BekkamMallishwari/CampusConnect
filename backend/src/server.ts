@@ -22,6 +22,7 @@ import rateLimit from 'express-rate-limit';
 import cookieParser from 'cookie-parser';
 import { createServer } from 'http';
 import { Server as SocketIOServer, Socket, DisconnectReason } from 'socket.io';
+import mongoose from 'mongoose';
 import { socketAuth } from './middleware/socketAuthMiddleware';
 import { AuthSocket } from './types/socket';
 import ChatModel from './models/Chat';
@@ -109,6 +110,17 @@ setSocketServer(io);
 // any event handler can fire.
 io.use(socketAuth);
 
+const isChatParticipant = async (chatId: string, userId: string): Promise<boolean> => {
+  if (!chatId || typeof chatId !== 'string' || !mongoose.Types.ObjectId.isValid(chatId)) {
+    return false;
+  }
+  const chat = await ChatModel.findById(chatId).select('participants');
+  if (!chat) return false;
+  return chat.participants.some(
+    (p: unknown) => (p as { toString(): string }).toString() === userId,
+  );
+};
+
 io.on('connection', (rawSocket: Socket) => {
   const socket = rawSocket as AuthSocket;
   const { userId } = socket.user; // guaranteed by socketAuth
@@ -178,8 +190,14 @@ io.on('connection', (rawSocket: Socket) => {
 
   // ── typing ─────────────────────────────────────────────────────────────────
   // Broadcast the server-verified userId, never whatever the client sends.
-  socket.on('typing', (data: { chatId: string }) => {
-    socket.to(`chat:${data.chatId}`).emit('user-typing', userId);
+  socket.on('typing', async (data: { chatId: string }) => {
+    try {
+      const chatId = data?.chatId;
+      if (!(await isChatParticipant(chatId, userId))) return;
+      socket.to(`chat:${chatId}`).emit('user-typing', userId);
+    } catch (err) {
+      console.error('[Socket] typing error:', err);
+    }
   });
 
   // ── message-read ───────────────────────────────────────────────────────────
@@ -187,7 +205,8 @@ io.on('connection', (rawSocket: Socket) => {
   // then notify the original senders via a per-socket event.
   socket.on('message-read', async (data: { chatId: string }) => {
     try {
-      const { chatId } = data;
+      const chatId = data?.chatId;
+      if (!(await isChatParticipant(chatId, userId))) return;
       // Mark messages not sent by this user as read.
       await MessageModel.updateMany(
         { chatId, senderId: { $ne: userId }, isRead: false },
@@ -201,20 +220,38 @@ io.on('connection', (rawSocket: Socket) => {
   });
 
   // ── live-location tracking ──────────────────────────────────────────────────
-  socket.on('start-live-location', (data: { chatId: string }) => {
-    socket.to(`chat:${data.chatId}`).emit('partner-live-location-started', userId);
+  socket.on('start-live-location', async (data: { chatId: string }) => {
+    try {
+      const chatId = data?.chatId;
+      if (!(await isChatParticipant(chatId, userId))) return;
+      socket.to(`chat:${chatId}`).emit('partner-live-location-started', userId);
+    } catch (err) {
+      console.error('[Socket] start-live-location error:', err);
+    }
   });
 
-  socket.on('update-location', (data: { chatId: string; lat: number; lng: number }) => {
-    socket.to(`chat:${data.chatId}`).emit('partner-location-update', {
-      userId,
-      lat: data.lat,
-      lng: data.lng,
-    });
+  socket.on('update-location', async (data: { chatId: string; lat: number; lng: number }) => {
+    try {
+      const chatId = data?.chatId;
+      if (!(await isChatParticipant(chatId, userId))) return;
+      socket.to(`chat:${chatId}`).emit('partner-location-update', {
+        userId,
+        lat: data.lat,
+        lng: data.lng,
+      });
+    } catch (err) {
+      console.error('[Socket] update-location error:', err);
+    }
   });
 
-  socket.on('stop-live-location', (data: { chatId: string }) => {
-    socket.to(`chat:${data.chatId}`).emit('partner-live-location-stopped', userId);
+  socket.on('stop-live-location', async (data: { chatId: string }) => {
+    try {
+      const chatId = data?.chatId;
+      if (!(await isChatParticipant(chatId, userId))) return;
+      socket.to(`chat:${chatId}`).emit('partner-live-location-stopped', userId);
+    } catch (err) {
+      console.error('[Socket] stop-live-location error:', err);
+    }
   });
 
   // ── disconnect ─────────────────────────────────────────────────────────────
