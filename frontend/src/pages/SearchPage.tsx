@@ -25,6 +25,14 @@ import {
 } from '../components/animations/MotionComponents';
 
 type SearchMessage = MessageType & { chatId: string; chatLabel: string };
+type SearchTab = 'all' | 'lost' | 'found' | 'buildings' | 'messages';
+
+const CATEGORY_NAMES: Record<Exclude<SearchTab, 'all'>, string> = {
+  lost: 'Lost Items',
+  found: 'Found Items',
+  buildings: 'Buildings',
+  messages: 'Messages',
+};
 
 const CAMPUS_BUILDINGS = [
   { id: 'b1', name: 'Main Academic Block (AB-1)', category: 'Academic', desc: 'Central administration, Computer Science, and Dean offices.', location: 'North Campus' },
@@ -40,7 +48,7 @@ export default function SearchPage() {
   const query = searchParams.get('q')?.trim() || '';
   const [searchInput, setSearchInput] = useState(query);
 
-  const [activeTab, setActiveTab] = useState<'all' | 'lost' | 'found' | 'buildings' | 'messages'>('all');
+  const [activeTab, setActiveTab] = useState<SearchTab>('all');
 
   const [lostItems, setLostItems] = useState<LostItemType[]>([]);
   const [foundItems, setFoundItems] = useState<FoundItemType[]>([]);
@@ -148,6 +156,15 @@ export default function SearchPage() {
   );
 
   const totalResults = filteredLost.length + filteredFound.length + filteredBuildings.length + filteredMessages.length;
+  const categoryCounts = {
+    lost: filteredLost.length,
+    found: filteredFound.length,
+    buildings: filteredBuildings.length,
+    messages: filteredMessages.length,
+  };
+  const emptyCategory = activeTab !== 'all' && categoryCounts[activeTab] === 0
+    ? CATEGORY_NAMES[activeTab]
+    : null;
 
   return (
     <PageTransition className="space-y-6 py-2 pb-24 max-w-7xl mx-auto">
@@ -187,16 +204,18 @@ export default function SearchPage() {
 
       {/* 2. Filter Tabs */}
       <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-        {[
+        {([
           { id: 'all', label: `All Results (${totalResults})` },
           { id: 'lost', label: `Lost Items (${filteredLost.length})` },
           { id: 'found', label: `Found Items (${filteredFound.length})` },
           { id: 'buildings', label: `Buildings (${filteredBuildings.length})` },
           { id: 'messages', label: `Messages (${filteredMessages.length})` },
-        ].map((tab) => (
+        ] as const).map((tab) => (
           <button
             key={tab.id}
-            onClick={() => setActiveTab(tab.id as any)}
+            type="button"
+            aria-pressed={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
             className={`shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition-all ${
               activeTab === tab.id
                 ? 'bg-indigo-600 text-white shadow-xs scale-102'
@@ -213,13 +232,28 @@ export default function SearchPage() {
           <div className="inline-block h-8 w-8 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
           <p className="mt-2 text-xs text-slate-400">Searching university database...</p>
         </div>
-      ) : totalResults === 0 ? (
+      ) : totalResults === 0 && activeTab === 'all' ? (
         <div className="glass-panel p-12 text-center rounded-3xl space-y-3">
           <EmptyStateIllustration type="search" />
           <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">No search matches found</h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
             {searchInput ? `No records matched "${searchInput}". Try adjusting your keywords.` : 'Enter keywords above to start searching.'}
           </p>
+        </div>
+      ) : emptyCategory ? (
+        <div role="status" className="glass-panel p-8 sm:p-12 text-center rounded-3xl space-y-3">
+          <EmptyStateIllustration type="search" />
+          <h3 className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
+            No matches in {emptyCategory}
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+            {normalizedQuery
+              ? `No ${emptyCategory.toLowerCase()} matched your search. Try different keywords or view all results.`
+              : `There are no ${emptyCategory.toLowerCase()} to show right now. View all results to explore other categories.`}
+          </p>
+          <button type="button" onClick={() => setActiveTab('all')} className="dash-btn-primary px-4 py-2 text-xs font-bold">
+            View all results
+          </button>
         </div>
       ) : (
         <div className="space-y-8">
